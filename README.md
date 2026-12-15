@@ -10,6 +10,8 @@
 [![Hybrid HD](https://img.shields.io/badge/Hybrid_HD-4%C3%97-12689a?style=flat-square)](#hybrid-hd)
 ![Title ID](https://img.shields.io/badge/PCSG00615-Japan_1.00-343943?style=flat-square)
 
+<sub>Unofficial, non-commercial fan project · [Credits and rights](#credits-and-rights)</sub>
+
 [Downloads](#downloads) · [Quick start](#quick-start) · [HD comparison](#hybrid-hd) · [Gallery](#gallery) · [Controls](#controls-and-saves) · [Build guide](docs/BUILD.md)
 
 </div>
@@ -169,14 +171,13 @@ build tooling and documentation: **[ch1ppyone](https://github.com/ch1ppyone)**.
 Full component terms are in `LICENSE`, `nativ/LICENSE`, `nativ/THIRD_PARTY.md`
 and alongside the vendored third-party sources.
 
-## Legal
+## Credits and rights
 
-Tokyo Ghoul: JAIL © 石田スイ／集英社・東京喰種製作委員会
-©2015 BANDAI NAMCO Entertainment Inc. All rights to the game, its characters
-and assets belong to their respective owners.
+**Tokyo Ghoul: JAIL Recompiled** is an independent, non-commercial fan project. It has no affiliation with or endorsement from Sui Ishida, Shueisha, the Tokyo Ghoul Production Committee, Bandai Namco Entertainment, Sony Interactive Entertainment or any other rights holder.
 
-This independent project is not affiliated with, endorsed by or sponsored by
-Bandai Namco Entertainment, Sony Interactive Entertainment, Shueisha or any
-other rights holder.
+- **Tokyo Ghoul** © Sui Ishida / Shueisha · Tokyo Ghoul Production Committee (©石田スイ／集英社・東京喰種製作委員会)
+- **Tokyo Ghoul: JAIL** © 2015 Bandai Namco Entertainment Inc.
+
+All rights to the original game, characters, artwork, music, dialogue, logos and trademarks remain with their respective owners. The software licences in this repository grant no rights to those materials.
 
 The original game package, licence and firmware must be supplied by the player. The desktop release builds locally. Android includes compiled runtime images. The optional artwork pack is distributed separately.
