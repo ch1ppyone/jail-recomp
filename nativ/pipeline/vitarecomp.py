@@ -786,7 +786,7 @@ def play_fixed_env(g, shipped=None, icon=None):
     if not os.path.isfile(own_icon):
         own_icon = os.path.join(ROOT, "assets", "brand", "png", "icon-" + ("macos-512" if sys.platform == "darwin" else "256") + ".png")
     icon = icon or own_icon
-    return ([("RECOMP_SHADER_RECIPES_SHIPPED", shipped)] if have_shipped else []) + ([("RECOMP_ICON", icon)] if os.path.isfile(own_icon) and sys.platform != "win32" else []) + [
+    return ([("RECOMP_SHADER_RECIPES_SHIPPED", shipped)] if have_shipped else []) + ([("RECOMP_ICON", icon)] if os.path.isfile(own_icon) else []) + [
         ("RECOMP_TITLE", g.TITLE_ID), ("RECOMP_GAME_NAME", g.NAME), ("RECOMP_TOOLS_VERSION", tools_version()), ("RECOMP_GAME_VERSION", g.VERSION or ""),
         ("RECOMP_LOG", ENV.get("RECOMP_LOG") or "0"),
         ("RECOMP_HITCH_LOG", ENV.get("RECOMP_HITCH_LOG") or "50"), ("RECOMP_STALL_PROF", ENV.get("RECOMP_STALL_PROF") or "150")]
@@ -994,6 +994,7 @@ def cmd_recipes(g):
 # program and leaves the player's games, builds, saves and Python where they are.
 SHIPS = ("vitarecomp", "README.md", "LICENSE", "THIRD_PARTY.md", "requirements.txt", "launcher/", "pipeline/", "recompiler/",
          "decrypt/", "runtime/", "packs/", "third_party/", "assets/brand/png/", "assets/brand/nativ.ico", "assets/brand/nativ.icns",
+         "assets/jail/icon-256.png", "assets/jail/icon-macos-512.png", "assets/jail/jail.ico",
          "dev/framediff.py")   # (check's comparison: an install can gate itself)
 NOT_SHIPPED = ("decrypt/vitadecrypt/tests/", "runtime/tests/", "runtime/gfx/shaders/", "runtime/gfx/fsr/passes/", "runtime/gfx/fsr/build.sh", "runtime/gfx/fsr/passes.py", "runtime/gfx/fsr/clears.glsl", "runtime/gfx/fsr/ffx_fsr3upscaler_callbacks_nativ.h", "runtime/debug/gfxreplay.c",
                "runtime/debug/build_replay.sh", "third_party/kenney-prompts/make.py")

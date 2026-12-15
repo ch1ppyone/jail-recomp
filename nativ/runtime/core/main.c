@@ -1,3 +1,7 @@
+#ifdef RECOMP_JAIL_TEXT
+#include "jail_audio.h"
+#include "jail_display.h"
+#endif
 /*
  * Native host for a recompiled Vita executable (recompiler/recomp.py output): the proof-of-boot
  * runner. Maps the 4 GiB guest arena, loads the module's memory image (recompiler/mkimage.py),
@@ -374,6 +378,13 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 	}
 	uint32_t target; unsigned fl;
 	HleFn fn = hle_resolve(addr, name, &target, &fl);
+#ifdef RECOMP_JAIL_TEXT
+	/* Only the two CPU copies in JAIL's save capture need an observer.
+	 * Keep ordinary texture initialisation off the blocking observer path. */
+	if (addr == 0x8127c638u && c->r[14] == 0x8109cf6bu && target &&
+	    jail_display() && !strcmp(name, "sceGxmTextureInitLinear"))
+		fn = gxm_observer(name);
+#endif
 	if (fl & RF_LONGJMP) recomp_longjmp(c);   /* (returns only to fall back) */
 	if (fl & RF_SETJMP) { static int warned; if (!warned++) fprintf(stderr, "setjmp called through a pointer (lr %#x): a longjmp to it can't unwind\n", c->r[14]); }
 	if (target) {   /* a loaded module's export: its recompiled code */
@@ -867,6 +878,9 @@ int main(int argc, char **argv) {
 		SDL_free(pref);
 		if (path[0]) settings_load_shared(path);
 	}
+#ifdef RECOMP_JAIL_TEXT
+	jail_audio_init();
+#endif
 	if (argc > 3) budget = strtoull(argv[3], 0, 0);
 	if (getenv("RECOMP_LOG")) nlog = strtoull(getenv("RECOMP_LOG"), 0, 0);
 	if (getenv("RECOMP_LOG_FROM")) log_from = strtoull(getenv("RECOMP_LOG_FROM"), 0, 0);   /* and every call from #n on */

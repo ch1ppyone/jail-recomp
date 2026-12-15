@@ -114,7 +114,11 @@ typedef struct { uint64_t hash; char *path; int dds; } PackFile;
 static PackFile *files; static int nfiles, capfiles, state;   /* state: 0 not scanned, 1 on, -1 off */
 static int hexname(const char *n, uint64_t *h, int *dds) {
 	const char *dot = strrchr(n, '.'); if (!dot || dot - n != 16) return 0;
-	if (!strcasecmp(dot, ".dds")) *dds = 1; else if (!strcasecmp(dot, ".png")) *dds = 0; else return 0;
+	if (!strcasecmp(dot, ".dds")) *dds = 1; else if (!strcasecmp(dot, ".png")) *dds = 0;
+#ifdef __ANDROID__
+    else if (!strcasecmp(dot, ".webp")) *dds = 0;
+#endif
+    else return 0;
 	uint64_t v = 0; for (int i = 0; i < 16; i++) { char c = n[i]; int d = c >= '0' && c <= '9' ? c - '0' : (c | 0x20) >= 'a' && (c | 0x20) <= 'f' ? (c | 0x20) - 'a' + 10 : -1; if (d < 0) return 0; v = v << 4 | (uint64_t)d; }
 	*h = v; return 1;
 }

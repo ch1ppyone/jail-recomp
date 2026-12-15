@@ -30,11 +30,7 @@ build/
 logs/
 analysis/frames/
 analysis/pipeline_test/
-prototype/ru/patch/
-prototype/ru/test_expand/
-prototype/ru/textures/
-prototype/ru/*.csv
-prototype/ru/*.gf
+prototype/
 
 # Generic build and OS files
 *.o
@@ -47,11 +43,10 @@ prototype/ru/*.gf
 __pycache__/
 *.pyc
 
-# Local research and translation notes (kept on disk, not published)
+# Private development files
 research/
-docs/translation/
-
-# Translation and research helpers (kept on disk, not published)
+docs/*/
+!docs/images/
 src/tools/*
 !src/tools/prepare_jail.sh
 !src/tools/check_dump.py

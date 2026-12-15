@@ -17,6 +17,7 @@
 #include "overlay.h"   /* (overlay_toast_titled: the network check's notice) */
 #include "platform.h"
 #include "savedlg.h"
+#include "jail_create.h"
 #include "settings.h"
 #include "cdlg.h"
 #include "imedlg.h"
@@ -204,7 +205,17 @@ static int slot_read(uint32_t id, uint8_t *p) {   /* the slot's param into p (ze
 	fclose(f);
 	return 1;
 }
+static void create_request(const char *file, const char *path, struct timespec *start);
+static int create_move(int from, int to);
 static int slot_write(uint32_t id, uint32_t param) {   /* param: a guest SceAppUtilSaveDataSlotParam, or 0 to keep the slot's own; stamps the time */
+	/* JAIL creates slot zero before the first data write. Ask before even
+	 * the hidden marker is created, but leave existing profiles alone. */
+	if (id == 0 && jail_create_state() == JC_IDLE) {
+		char system_file[1100];
+		snprintf(system_file, sizeof system_file, "%s/savedata0/system.bin", fs_root());
+		create_request(system_file, "system.bin", NULL);
+	}
+	if (jail_create_state() == JC_ERROR) return -1;
 	uint8_t p[SLOT_PARAM_SIZE];
 	if (param) memcpy(p, G(param), SLOT_PARAM_SIZE); else slot_read(id, p);
 	time_t now = time(0); struct tm tm; localtime_r(&now, &tm);
@@ -212,9 +223,13 @@ static int slot_write(uint32_t id, uint32_t param) {   /* param: a guest SceAppU
 	memcpy(p + 0x30c, dt, sizeof dt); memset(p + 0x318, 0, 4);
 	char dir[1024]; snprintf(dir, sizeof dir, "%s/savedata0", fs_root()); mkdir(dir, 0755);
 	char m[1024]; slot_marker(id, m, sizeof m);
-	FILE *f = fopen(m, "wb"); if (!f) return -1;
-	fwrite(p, 1, SLOT_PARAM_SIZE, f); fclose(f);
-	return 0;
+	FILE *f = fopen(m, "wb");
+	if (f) {
+		int complete = fwrite(p, 1, SLOT_PARAM_SIZE, f) == SLOT_PARAM_SIZE;
+		if (!fclose(f) && complete) return 0;
+	}
+	create_move(JC_WRITING, JC_ERROR);
+	return -1;
 }
 /* sceAppUtilSaveDataMount(SceAppUtilSaveDataMount * (title id +0, +0x10 scratch), const char *passphrase,
  * ...) mounts ANOTHER title's saved data -- the saved-data bonus check (SSD probes four other Soul
@@ -254,27 +269,85 @@ static void save_io_time(const struct timespec *t0) {
 	nanosleep(&d, 0);
 	if (b) sched_block_end();
 }
+/* JAIL profile creation */
+static int sd_auto(void);
+static int create_state;
+static pthread_mutex_t create_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t create_cv = PTHREAD_COND_INITIALIZER;
+
+int jail_create_state(void) { return __atomic_load_n(&create_state, __ATOMIC_ACQUIRE); }
+static int create_move(int from, int to) {
+    return __atomic_compare_exchange_n(&create_state, &from, to, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+static void create_request(const char *file, const char *path, struct timespec *start) {
+#if defined(RECOMP_JAIL_TEXT) && !defined(__ANDROID__)
+    const char *title = getenv("RECOMP_TITLE");
+    if (!title || strcmp(title, "PCSG00615") || !path ||
+        (strcmp(path, "system.bin") && strcmp(path, "data.bin")) ||
+        jail_create_state() > JC_ASK || getenv("RECOMP_STOCK_MENU") || getenv("RECOMP_NO_MENU") || sd_auto()) return;
+    if (!access(file, F_OK) || errno != ENOENT) return;
+    int blocked = sched_block_begin();
+    pthread_mutex_lock(&create_mu);
+    if (create_move(JC_IDLE, JC_ASK)) fprintf(stderr, "JAIL: awaiting profile creation (%s)\n", path);
+    while (jail_create_state() == JC_ASK) pthread_cond_wait(&create_cv, &create_mu);
+    pthread_mutex_unlock(&create_mu);
+    if (blocked) sched_block_end();
+    if (start) clock_gettime(CLOCK_MONOTONIC, start);
+#endif
+}
+void jail_create_accept(void) {
+    pthread_mutex_lock(&create_mu);
+    if (create_move(JC_ASK, JC_WRITING)) pthread_cond_broadcast(&create_cv);
+    pthread_mutex_unlock(&create_mu);
+}
+void jail_create_prompt(void) {
+    if (create_move(JC_WRITING, JC_READY)) fprintf(stderr, "JAIL: profile created, awaiting continue\n");
+}
+void jail_create_fallback(void) {
+    if (create_move(JC_WRITING, JC_IDLE)) fprintf(stderr, "JAIL: no confirmation strip, returning control to game\n");
+}
+void jail_create_continue(void) { create_move(JC_READY, JC_ADVANCE); }
+int jail_create_input(uint64_t frame) {
+    /* A short press in Vita button coordinates. Never hold it into the title menu. */
+    static uint64_t start;
+    if (jail_create_state() != JC_ADVANCE) return 0;
+    uint64_t first = 0;
+    if (__atomic_compare_exchange_n(&start, &first, frame, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)
+        || frame < first + 4) return 1;
+    __atomic_store_n(&start, 0, __ATOMIC_RELAXED);
+    create_move(JC_ADVANCE, JC_IDLE);
+    return 0;
+}
 static void h_save_data_save(Cpu *c) {
 	struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
 	char dir[1024]; snprintf(dir, sizeof dir, "%s/savedata0", fs_root()); mkdir(dir, 0755);
 	for (uint32_t i = 0; i < A2; i++) {
 		uint32_t f = A1 + 64 * i, path = RD32(f), buf = RD32(f + 4), size = RD32(f + 8), mode = RD32(f + 24);
 		uint64_t off = RD64(f + 16);
+		if (jail_create_state() == JC_ERROR) { RET(0x80100600u); return; }
 		char hp[1024]; snprintf(hp, sizeof hp, "%s/%s", dir, path ? (char *)G(path) : "");
+		if (!off && mode != 2) create_request(hp, path ? (char *)G(path) : NULL, &t0);
 		/* '\' separates as in io.c; the console creates the parent folders (Uncharted saves
 		 * "slot_000/saves\checkpoint.bin" without a directory entry: every save failed until 2026-10-09) */
 		for (char *q = hp + strlen(dir); *q; q++) if (*q == '\\') *q = '/';
 		for (char *q = hp + strlen(dir) + 1; *q; q++) if (*q == '/') { *q = 0; mkdir(hp, 0755); *q = '/'; }
 		if (mode == 2) { mkdir(hp, 0755); continue; }   /* a directory */
 		int fd = open(hp, O_WRONLY | O_CREAT | (mode == 1 ? O_TRUNC : 0), 0644);
-		if (fd < 0) { fprintf(stderr, "    save %s (mode %u, %u bytes): host open failed: %s\n", path ? (char *)G(path) : "", mode, size, strerror(errno)); continue; }
+		if (fd < 0) {
+			fprintf(stderr, "    save %s (mode %u, %u bytes): host open failed: %s\n", path ? (char *)G(path) : "", mode, size, strerror(errno));
+			if (create_move(JC_WRITING, JC_ERROR)) { RET(0x80100600u); return; }
+			continue;
+		}
 		int write_ok = 1;
 		if (buf && size) { gwatch_read_open(buf, size); if (pwrite(fd, G(buf), size, (off_t)off) != (ssize_t)size) { fprintf(stderr, "    save %s: short host write\n", path ? (char *)G(path) : ""); write_ok = 0; } }
 		if (mode == 1 && write_ok && ftruncate(fd, (off_t)off + size) != 0) { fprintf(stderr, "    save %s: truncate failed: %s\n", path ? (char *)G(path) : "", strerror(errno)); write_ok = 0; }
 		/* The Vita save API has completed only after the bytes are durable. This matters on
 		 * desktop filesystems when the player closes the window immediately after saving. */
-		if (write_ok && fsync(fd) != 0) fprintf(stderr, "    save %s: fsync failed: %s\n", path ? (char *)G(path) : "", strerror(errno));
-		close(fd);
+		if (write_ok && fsync(fd) != 0) { fprintf(stderr, "    save %s: fsync failed: %s\n", path ? (char *)G(path) : "", strerror(errno)); write_ok = 0; }
+		if (close(fd) != 0 || !write_ok) {
+			if (create_move(JC_WRITING, JC_ERROR)) { RET(0x80100600u); return; }
+			continue;
+		}
 		fprintf(stderr, "    save %s: %u bytes at %llu\n", path ? (char *)G(path) : "", size, (unsigned long long)off);
 	}
 	if (A0) slot_write(RD32(A0), RD32(A0 + 4));   /* the slot: created or updated, its param replaced when one is given */

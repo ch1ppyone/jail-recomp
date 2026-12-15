@@ -50,6 +50,15 @@ fi
 # own executable is a small script; LaunchServices starts it and the UI takes over.
 mkdir -p "$OUT/launcher"
 cp "$ROOT/../src/launcher/pyqt_launcher.py" "$OUT/launcher/pyqt_launcher.py"
+cp "$ROOT/../src/launcher/hybrid_hd.py" "$OUT/launcher/"
+cp "$ROOT/../src/launcher/manual_reader.py" "$OUT/launcher/manual_reader.py"
+cp "$ROOT/../src/launcher/save_history.py" "$OUT/launcher/save_history.py"
+cp "$ROOT/../src/launcher/launcher_i18n.py" "$OUT/launcher/launcher_i18n.py"
+cp "$ROOT/../src/launcher/jail_panel.py" "$OUT/launcher/jail_panel.py"
+mkdir -p "$OUT/assets/jail/manual"
+cp "$ROOT/assets/jail/kaneki-banner.png" "$OUT/assets/jail/kaneki-banner.png"
+cp "$ROOT/assets/jail/kaneki-source.png" "$OUT/assets/jail/kaneki-source.png"
+cp -R "$ROOT/assets/jail/manual/." "$OUT/assets/jail/manual/"
 cat > "$APP/Contents/MacOS/Tokyo Ghoul JAIL" <<'LAUNCH'
 #!/bin/sh
 RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
@@ -63,26 +72,8 @@ exec "$RES/python/bin/python3" "$RES/launcher/pyqt_launcher.py" "$@"
 LAUNCH
 chmod +x "$APP/Contents/MacOS/Tokyo Ghoul JAIL"
 
-# The icon comes from the game's Android launcher artwork (the JAIL eye).
-# nativ.icns is only a fallback for a checkout without the Android project.
-ICON_DIR=$(mktemp -d)/jail.iconset
-mkdir -p "$ICON_DIR"
-SRC_ICON="$ROOT/../android/app/src/main/res/drawable-nodpi/launcher_legacy.png"
-if [ -f "$SRC_ICON" ]; then
-  sips -z 16 16 "$SRC_ICON" --out "$ICON_DIR/icon_16x16.png" >/dev/null
-  sips -z 32 32 "$SRC_ICON" --out "$ICON_DIR/icon_16x16@2x.png" >/dev/null
-  sips -z 32 32 "$SRC_ICON" --out "$ICON_DIR/icon_32x32.png" >/dev/null
-  sips -z 64 64 "$SRC_ICON" --out "$ICON_DIR/icon_32x32@2x.png" >/dev/null
-  sips -z 128 128 "$SRC_ICON" --out "$ICON_DIR/icon_128x128.png" >/dev/null
-  sips -z 256 256 "$SRC_ICON" --out "$ICON_DIR/icon_128x128@2x.png" >/dev/null
-  sips -z 256 256 "$SRC_ICON" --out "$ICON_DIR/icon_256x256.png" >/dev/null
-  sips -z 512 512 "$SRC_ICON" --out "$ICON_DIR/icon_256x256@2x.png" >/dev/null
-  sips -z 512 512 "$SRC_ICON" --out "$ICON_DIR/icon_512x512.png" >/dev/null
-  sips -z 1024 1024 "$SRC_ICON" --out "$ICON_DIR/icon_512x512@2x.png" >/dev/null
-  iconutil -c icns "$ICON_DIR" -o "$OUT/jail.icns"
-else
-  cp "$ROOT/assets/brand/nativ.icns" "$OUT/jail.icns"
-fi
+# Icon Composer assets plus the legacy Finder/Dock representations.
+cp "$ROOT/assets/jail/JAIL.icns" "$ROOT/assets/jail/Assets.car" "$OUT/"
 V=$(cat "$OUT/version.txt"); BV=${V#v}; [[ $BV =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || BV=0.0.0   # (the bundle's version: a release's number)
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -92,7 +83,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key><string>Tokyo Ghoul: JAIL</string>
   <key>CFBundleIdentifier</key><string>dev.ch1ppy.jail.launcher</string>
   <key>CFBundleExecutable</key><string>Tokyo Ghoul JAIL</string>
-  <key>CFBundleIconFile</key><string>jail</string>
+  <key>CFBundleIconFile</key><string>JAIL</string>
+  <key>CFBundleIconName</key><string>JAIL</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$BV</string>
   <key>CFBundleVersion</key><string>$BV</string>

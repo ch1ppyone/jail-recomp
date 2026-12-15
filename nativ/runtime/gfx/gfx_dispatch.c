@@ -12,6 +12,11 @@
 #include <time.h>
 #include "rt.h"
 #include "gfx.h"
+#ifdef RECOMP_JAIL_TEXT
+#include "jail_text.h"
+#include "jail_dialog.h"
+#include "jail_slots.h"
+#endif
 #include "gfx_coverage.h"
 #include "gfx_capture.h"
 #include "metrics.h"
@@ -185,12 +190,22 @@ static int roundtrip_skip(const GfxDraw *d) {
 	}
 	return 0;
 }
+static void issue_draw(const GfxDraw *d) {
+	GfxDraw tmp;
+	d = backend_draw(d, &tmp);
+	if (gpu_backend()) gfx_gpu_draw(d); else gfx_soft_draw(d);
+}
+static void submit_draw(const GfxDraw *d) {
+#ifdef RECOMP_JAIL_TEXT
+	if (jail_text_draw(d, &scene_target, issue_draw)) return;
+#endif
+	if (!roundtrip_skip(d)) issue_draw(d);
+}
 void gfx_draw(const GfxDraw *d) {
 	video_sync_draw(d);
 	int m = metrics_on(); uint64_t t0 = m ? now_us() : 0;
-	GfxDraw tmp;
 	if (gfx_prim_kind(d->prim) == GFX_PRIM_POINTS) point_draw_seen(d);
-	LOCKED(rc_on_draw(d); gfxcap_draw(d); gfxcov_draw(d); if (!roundtrip_skip(d)) { d = backend_draw(d, &tmp); if (gpu_backend()) gfx_gpu_draw(d); else gfx_soft_draw(d); });
+	LOCKED(rc_on_draw(d); gfxcap_draw(d); gfxcov_draw(d); submit_draw(d));
 	if (m) { metrics_add_render(now_us() - t0); metrics_add_draw(); }
 }
 void gfx_sync_to_guest(void) { LOCKED(if (gpu_backend()) gfx_gpu_sync_all()); }
@@ -219,12 +234,21 @@ int gfx_kick_defer(const uint32_t *addr, const uint32_t *val, int n) {
 }
 void gfx_vis_settle(void) { if (gfx_gpu_vis_deferred()) LOCKED(gfx_gpu_vis_flush(1)); }
 int gfx_transfer_downscale(uint32_t src, uint32_t sw, uint32_t sh, uint32_t sstride, uint32_t dst, uint32_t dstride) { int r = 0; LOCKED(if (gpu_backend()) r = gfx_gpu_transfer_downscale(src, sw, sh, sstride, dst, dstride)); return r; }   /* a CPU read of guest memory a GPU target may hold newer: the download only */
+static void flush_dialogue(void) {
+#ifdef RECOMP_JAIL_TEXT
+	jail_text_flush(issue_draw);
+#endif
+}
 void gfx_end_scene(void) {
 	int m = metrics_on(); uint64_t t0 = m ? now_us() : 0;
-	LOCKED(rc_on_end_scene(); gfxcap_end_scene(); if (gpu_backend()) gfx_gpu_end_scene(); else gfx_soft_end_scene());
+	LOCKED(flush_dialogue(); rc_on_end_scene(); gfxcap_end_scene(); if (gpu_backend()) gfx_gpu_end_scene(); else gfx_soft_end_scene());
 	if (m) metrics_add_render(now_us() - t0);
 }
-void gfx_frame_queued(void) {   /* (the game's thread: under the lock, as its draws; only the motion vectors use it: RECOMP_MV, RECOMP_FSR) */
+void gfx_frame_queued(void) {
+#ifdef RECOMP_JAIL_TEXT
+	/* gfx_present on the display thread can interrupt the next line of text. */
+	LOCKED(jail_dialog_present(); jail_slots_present());
+#endif
 	if (gpu_backend() && gfx_gpu_mv_on()) LOCKED(gfx_gpu_frame_queued());
 }
 void gfx_shader_prep_tick(void) {   /* (the window's loop while the game is paused: gfx_gpu.c's shader prep) */

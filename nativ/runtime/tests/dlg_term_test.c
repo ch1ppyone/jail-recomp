@@ -75,6 +75,26 @@ int main(void) {
 	h_msg_dlg_term(&cpu);
 	check("in-use simple-dialog Term returns 0 and closes", cpu.r[0] == 0 && !dialog_open[DLG_MSG]);
 
+#ifdef RECOMP_JAIL_TEXT
+	jail_create_prompt();
+	check("ordinary game prompts leave profile creation idle", jail_create_state() == JC_IDLE);
+	create_move(JC_IDLE, JC_ASK);
+	jail_create_continue();
+	check("continue cannot approve a pending write", jail_create_state() == JC_ASK);
+	jail_create_accept();
+	check("approval releases the write", jail_create_state() == JC_WRITING);
+	jail_create_prompt();
+	check("guest confirmation becomes the success card", jail_create_state() == JC_READY);
+	jail_create_continue();
+	check("continue sends a bounded guest press", jail_create_input(110) && jail_create_input(113)
+	      && !jail_create_input(114) && jail_create_state() == JC_IDLE);
+	create_move(JC_IDLE, JC_WRITING);
+	jail_create_fallback();
+	check("missing confirmation restores game controls", jail_create_state() == JC_IDLE);
+	create_move(JC_IDLE, JC_ERROR);
+	jail_create_prompt();
+	check("a failed write cannot turn into success", jail_create_state() == JC_ERROR);
+#endif
 	if (fails) { printf("%d checks FAILED\n", fails); return 1; }
 	printf("all passed\n");
 	return 0;

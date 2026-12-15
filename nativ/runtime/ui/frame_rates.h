@@ -51,13 +51,22 @@ static inline int fr_list(int allowed, int out[3]) {
 	return n;
 }
 /* the vblank grid at a rate: its edges a second and their period in microseconds */
-static inline int fr_grid_hz(int rate) { return rate >= 120 ? 120 : 60; }
-static inline uint64_t fr_grid_period_us(int rate) { return rate >= 120 ? 8333 : 16667; }
+static inline int fr_grid_hz(int rate) { return rate == 144 ? 144 : rate >= 120 ? 120 : 60; }
+static inline uint64_t fr_grid_period_us(int rate) { return rate == 144 ? 6944 : rate >= 120 ? 8333 : 16667; }
 /* WaitSetFrameBufMulti(n)'s interval at a rate: 1..8 as asked at 30, one edge above */
 static inline uint32_t fr_swap_interval(uint32_t n, int rate) { if (!n) n = 1; if (n > 8) n = 8; return n > 1 && rate >= 60 ? 1 : n; }
+/* Use inverse rounding for rational refresh rates. At an edge its index
+ * must already be visible to the next wait, even after long play sessions. */
+static inline uint64_t jail_edge_us(uint64_t edge, unsigned hz) {
+    return edge/hz*1000000 + (edge%hz*1000000+hz-1)/hz;
+}
+static inline uint64_t jail_edges_at(uint64_t us, unsigned hz) {
+    return us/1000000*hz + us%1000000*hz/1000000;
+}
 /* a frame's time in seconds from the grid edges it took */
 static inline float fr_frame_dt(uint64_t edges, int rate) {
 	const uint64_t hz = (uint64_t)fr_grid_hz(rate), most = hz / 30;
+	if (hz==144 && edges>most) return 1.f/30;
 	return (float)(edges < 1 ? 1 : edges > most ? most : edges) / (float)hz;
 }
 #endif

@@ -97,7 +97,7 @@ game from your copy, plus frame-rate and widescreen settings found automatically
   drains the touch buffer until it is empty no longer loops forever at its first touch check.
 - The in-game menu opens only with F10, Select + Start or the PS button; resting the mouse at the top edge no longer
   slides a menu bar down.
-- **Game language:** Auto (your computer's language) or any of the Vita's 20 languages, also in the launcher's
+- **Vita system language:** Auto (your computer's language) or any of the Vita's 20 languages, also in the launcher's
   Settings. Games that follow the Vita's system language show their text, and often their voices, in it.
 - A full performance overlay (F1): frame times, lows, CPU and GPU load, memory.
 

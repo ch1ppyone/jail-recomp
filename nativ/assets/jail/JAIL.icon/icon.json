@@ -1,0 +1,14 @@
+{
+  "fill" : { "automatic-gradient" : "extended-srgb:0.46000,0.01800,0.10300,1.00000" },
+  "groups" : [
+    {
+      "layers" : [
+        { "image-name" : "Kaneki.png", "name" : "Kaneki" }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.45 },
+      "specular" : true,
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    }
+  ],
+  "supported-platforms" : { "squares" : [ "macOS" ] }
+}

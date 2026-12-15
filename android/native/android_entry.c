@@ -151,9 +151,8 @@ int SDL_main(int argc, char **argv) {
     /* Shader compilation still runs and its cache is kept, but the completion toast is noisy
      * on the mobile first-launch flow. */
     if (!getenv("RECOMP_ANDROID_NO_SHADER_TOAST")) setenv("RECOMP_ANDROID_NO_SHADER_TOAST", "1", 1);
-    /* Off by default: the emulator exposes its keyboard as a phantom gamepad ("qwerty2"),
-     * which makes the runtime auto-hide the on-screen buttons. A physical pad can be
-     * enabled with `am start ... --ez gamepad true`. */
+    /* MainActivity requests gamepad discovery. The SDL device picker filters
+     * the emulator's qwerty2 keyboard before switching the touch layout. */
     if (!gamepad || no_gamepad) setenv("RECOMP_ANDROID_NO_GAMEPAD", "1", 1);
     if (no_gpu) {
         setenv("RECOMP_ANDROID_NO_GPU", "1", 1);

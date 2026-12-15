@@ -55,6 +55,8 @@ int main(void) {
 	/* the vblank grid */
 	CHECK(fr_grid_period_us(30) == 16667 && fr_grid_period_us(60) == 16667);
 	CHECK(fr_grid_period_us(120) == 8333);
+    CHECK(fr_grid_period_us(144)==6944 && fr_grid_hz(144)==144);
+    CHECK(near(fr_frame_dt(1,144),1.f/144) && near(fr_frame_dt(5,144),1.f/30));
 	CHECK(fr_grid_hz(120) == 120 && fr_grid_hz(60) == 60);
 	/* the swap interval */
 	CHECK(fr_swap_interval(2, 30) == 2 && fr_swap_interval(0, 30) == 1 && fr_swap_interval(12, 30) == 8);

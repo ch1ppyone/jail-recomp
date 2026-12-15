@@ -1,3 +1,9 @@
+#ifdef RECOMP_JAIL_TEXT
+#include "jail_audio.h"
+#else
+#define jail_audio_read(fd,buf,n) ((void)0)
+#define jail_audio_file(fd,path) ((void)0)
+#endif
 /* Vita system calls on the host: file I/O (SceIofilemgr, at libkernel's sceIo* level) with Vita
  * paths mapped under RECOMP_FS, and the FIOS2 kernel's overlay resolver (SceFios2User). These are
  * the game's direct sceIo calls and, when a game's conf loads libfios2 (Sony's FIOS as recompiled
@@ -136,7 +142,9 @@ static void h_io_open(Cpu *c) {   /* (path, SCE_O_* flags, mode) -> fd */
 	if (fl & 0x200) mode |= O_CREAT; if (fl & 0x400) mode |= O_TRUNC; if (fl & 0x100) mode |= O_APPEND; if (fl & 0x800) mode |= O_EXCL;
 	if ((mode & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) && readonly_refused("open for writing", gp, hp)) { RET(sce_err(EROFS)); return; }
 	if (mode == O_RDONLY) addcont_marker(gp, hp);
-	int fd = open(hp, mode, 0644), e = errno;
+	int fd = open(hp,mode,0644);
+	if (fd>=0) jail_audio_file(fd,gp);
+	int e = errno;
 	fprintf(stderr, "    open %s -> %s%s (fd %#x)\n", (char *)G(A0), hp, fd < 0 ? " (not found)" : "", fd < 0 ? 0 : (uint32_t)fd + 0x100);
 	RET(fd < 0 ? sce_err(e) : io_guest_fd(fd));
 }
@@ -160,11 +168,11 @@ void io_read_stats_take(uint64_t *rd_bytes, uint32_t *rd_calls, uint64_t *rd_us,
 	*ar_bytes = __atomic_exchange_n(&io_ar_bytes, 0, __ATOMIC_RELAXED); *ar_calls = __atomic_exchange_n(&io_ar_calls, 0, __ATOMIC_RELAXED); *ar_us = __atomic_exchange_n(&io_ar_us, 0, __ATOMIC_RELAXED);
 }
 static uint64_t io_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
-static void h_io_read(Cpu *c) { uint64_t t0 = io_now_us(); gwatch_write_begin(A1, A2); ssize_t n = read(hfd(A0), G(A1), A2); int e = errno; gwatch_write_end(A1, A2); io_read_note(n, io_now_us() - t0, 0); RET(n < 0 ? sce_err(e) : (uint32_t)n); }
+static void h_io_read(Cpu *c) { uint64_t t0 = io_now_us(); gwatch_write_begin(A1, A2); ssize_t n = read(hfd(A0), G(A1), A2); int e = errno; jail_audio_read((int)A0-0x100,G(A1),n); gwatch_write_end(A1, A2); io_read_note(n, io_now_us() - t0, 0); RET(n < 0 ? sce_err(e) : (uint32_t)n); }
 static void h_io_write(Cpu *c) { gwatch_read_open(A1, A2); ssize_t n = write(hfd(A0), G(A1), A2); RET(n < 0 ? sce_err(errno) : (uint32_t)n); }
 static void h_io_pread(Cpu *c) {   /* (fd, buf, size, SceOff offset: 8-aligned, so on the stack) */
 	uint64_t off = RD64(c->r[13]);
-	uint64_t t0 = io_now_us(); gwatch_write_begin(A1, A2); ssize_t n = pread(hfd(A0), G(A1), A2, (off_t)off); int e = errno; gwatch_write_end(A1, A2); io_read_note(n, io_now_us() - t0, 0); RET(n < 0 ? sce_err(e) : (uint32_t)n);
+	uint64_t t0 = io_now_us(); gwatch_write_begin(A1, A2); ssize_t n = pread(hfd(A0), G(A1), A2, (off_t)off); int e = errno; jail_audio_read((int)A0-0x100,G(A1),n); gwatch_write_end(A1, A2); io_read_note(n, io_now_us() - t0, 0); RET(n < 0 ? sce_err(e) : (uint32_t)n);
 }
 static void h_io_pwrite(Cpu *c) { gwatch_read_open(A1, A2); ssize_t n = pwrite(hfd(A0), G(A1), A2, (off_t)RD64(c->r[13])); RET(n < 0 ? sce_err(errno) : (uint32_t)n); }   /* as pread */
 static void h_io_lseek(Cpu *c) {   /* (fd, SceOff offset in r2:r3, whence on the stack) -> SceOff */

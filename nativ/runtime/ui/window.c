@@ -42,6 +42,7 @@
 #include "hle.h"
 #include "metrics.h"
 #include "settings.h"
+#include "jail_display.h"
 #include "pad_bind.h"
 #include "overlay.h"
 #include "audio_pace.h"
@@ -186,9 +187,39 @@ static int osb_fdown[ST_FINGERS], osb_fctl[ST_FINGERS]; static SDL_FingerID osb_
 static volatile unsigned osb_buttons, osb_held;   /* the Vita buttons they press; which controls a finger holds (1 << OSB_*) */
 static volatile int osb_stick_on[2]; static volatile uint8_t osb_sv[4]; static volatile float osb_knob[4];
 static OsbLayout osb_L;
+#ifdef __ANDROID__
+/* Android can deliver DOWN and UP between two guest input polls. Keep a
+ * short press visible for a frame even if the physical contact has ended. */
+static uint64_t osb_until[16];
+static int osb_panels;
+static unsigned osb_taps(void) {
+    unsigned pressed=0;
+    const uint64_t now=SDL_GetTicks();
+    for (int i=0; i<16; ++i)
+        if (__atomic_load_n(&osb_until[i],__ATOMIC_RELAXED)>now) pressed|=1u<<i;
+    return pressed;
+}
+#endif
+void window_osb_layout(OsbLayout *layout, float w, float h, float size) {
+#ifdef __ANDROID__
+    SDL_Rect safe;
+    if (win && SDL_GetWindowSafeArea(win, &safe) && safe.w>0 && safe.h>0 &&
+        safe.x>=0 && safe.y>=0 && safe.x+safe.w<=w && safe.y+safe.h<=h)
+        osb_phone_layout(layout, safe.x,safe.y,safe.w,safe.h,size);
+    else osb_phone_layout(layout,0,0,w,h,size);
+#else
+    osb_layout(layout,w,h,size);
+#endif
+}
 static void osb_reload(void) {
 	char b[8]; osb_mode = getenv("RECOMP_OSB") ? osb_mode_parse(getenv("RECOMP_OSB")) : osb_mode_parse(settings_str("osb", "auto", b, sizeof b));
 	osb_size = (float)settings_float("osb_size", 1.0);
+#ifdef __ANDROID__
+    const char *panels = getenv("JAIL_TOUCH_PANELS");
+    osb_panels = panels && atoi(panels)==1;
+    const char *percent = getenv("JAIL_TOUCH_PERCENT");
+    if (percent) osb_size = atoi(percent) / 100.f;
+#endif
 }
 static void osb_update(void) {   /* the fingers on them -> the buttons, the sticks, what's drawn pressed */
 	unsigned bits = 0, held = 0; int on[2] = {0, 0};
@@ -200,12 +231,33 @@ static void osb_update(void) {   /* the fingers on them -> the buttons, the stic
 			osb_sv[2 * k] = sx; osb_sv[2 * k + 1] = sy; osb_knob[2 * k] = osb_fx[i]; osb_knob[2 * k + 1] = osb_fy[i]; on[k] = 1;
 		} else bits |= osb_bits(&osb_L, c, osb_fx[i], osb_fy[i]);
 	}
-	osb_buttons = bits; osb_held = held; osb_stick_on[0] = on[0]; osb_stick_on[1] = on[1];
+	#ifdef __ANDROID__
+    unsigned down=bits & ~osb_buttons;
+    if (down) {
+        uint64_t until=SDL_GetTicks()+50;
+        for(int i=0;i<16;++i) if(down&(1u<<i))
+            __atomic_store_n(&osb_until[i],until,__ATOMIC_RELAXED);
+    }
+#endif
+    osb_buttons = bits; osb_held = held; osb_stick_on[0] = on[0]; osb_stick_on[1] = on[1];
 }
-static void osb_release(void) { for (int i = 0; i < ST_FINGERS; i++) osb_fdown[i] = 0; osb_update(); }
+static void osb_release(void) {
+    for (int i=0; i<ST_FINGERS; ++i) osb_fdown[i]=0;
+    osb_update();
+#ifdef __ANDROID__
+    for (int i=0; i<16; ++i) __atomic_store_n(&osb_until[i],0,__ATOMIC_RELAXED);
+#endif
+}
+static int pad_connected;   /* Set only after SDL successfully opened the selected gamepad. */
 int window_gamepad_connected(void);
 int window_osb_mode(void) { return osb_mode; }   /* (UI-02e: the start hint names the off switch while they can show) */
-int window_osb_shown(void) { return osb_visible(osb_mode, osb_touch_last, window_gamepad_connected()); }   /* (UI-02e: auto never with a controller connected) */
+int window_osb_shown(void) {
+#ifdef __ANDROID__
+    return osb_phone_visible(osb_mode, osb_touch_last, __atomic_load_n(&pad_connected, __ATOMIC_RELAXED));
+#else
+    return osb_visible(osb_mode, osb_touch_last, window_gamepad_connected());
+#endif
+}
 /* for overlay.cpp's drawing: shown now; the size setting, which controls a finger holds, the D-pad's directions, the stick
  * fingers (window points) */
 int window_osb_state(float *size, unsigned *held, unsigned *bits, float knob[4]) {
@@ -213,7 +265,16 @@ int window_osb_state(float *size, unsigned *held, unsigned *bits, float knob[4])
 	return window_osb_shown();
 }
 /* a controller or the keyboard took over: auto hides them, and what a finger held on them lets go */
-static void osb_other_input(void) { if (osb_touch_last) { osb_touch_last = 0; if (osb_mode == OSB_AUTO) osb_release(); } }
+static void osb_other_input(void) {
+#ifdef __ANDROID__
+    /* Keep the pre-connection visibility of the on-tap layout. */
+    if (__atomic_load_n(&pad_connected, __ATOMIC_RELAXED)) return;
+#endif
+    if (osb_touch_last) {
+        osb_touch_last = 0;
+        if (osb_mode == OSB_AUTO) osb_release();
+    }
+}
 /* (UI-02b) the player's controller: settings "pad_device" names one (SDL's name for it; "" = automatic, the first one).
  * pad_choose opens that one when it is connected, else the first one there -- as a pad connects or goes, and when the
  * setting may have changed (the menu closed): a chosen pad that is gone falls back to another instead of to none, and
@@ -266,6 +327,7 @@ static const PadBind pad_binds[] = {
 };
 enum { PAD_N = (int)(sizeof pad_binds / sizeof pad_binds[0]) };
 static int pad_map[PADB_N];
+#include "jail_pad.h"
 static void pad_reload(void) {   /* the bindings from settings (at start, and as the menu closes) */
 	char sb[16]; shoulders_swapped = !strcmp(settings_str("shoulder_buttons", "triggers", sb, sizeof sb), "bumpers");   /* (the shoulders' default pairs) */
 	for (int i = 0; i < PADB_N; i++) {
@@ -275,6 +337,7 @@ static void pad_reload(void) {   /* the bindings from settings (at start, and as
 		else if (!strcmp(name, "none")) pad_map[i] = -1;
 		else { int btn = pad_bind_name_button(name); pad_map[i] = btn >= 0 ? btn : def; }
 	}
+    jail_profile_load();
 }
 int window_pad_count(void) { return PAD_N; }
 const char *window_pad_label(int i) { return i >= 0 && i < PAD_N ? pad_rows[i].label : ""; }   /* (MAP-UI: catalog ids, pad_rows.h) */
@@ -290,13 +353,20 @@ int window_pad_bind(int i, int button) {   /* the menu's Change: that action now
                                             * action had is taken from it). 1 = bound; 0 = refused (a button the
                                             * mapping doesn't use: a paddle, Misc). button: an SDL_GamepadButton or PAD_TRIGGER_* */
 	if (i < 0 || i >= PAD_N || !pad_bind_button_name(button)) return 0;
-	for (int j = 0; j < PAD_N; j++) if (j != i && pad_map[j] == button) { pad_map[j] = -1; settings_set_str(pad_binds[j].key, "none"); }
+	if(*profile_key){
+        int previous=pad_bind_find(pad_map,button);
+        if(previous>=0)pad_map[previous]=pad_map[i];
+        pad_map[i]=button;
+        jail_profile_save();
+        return 1;
+    }
+    for (int j = 0; j < PAD_N; j++) if (j != i && pad_map[j] == button) { pad_map[j] = -1; settings_set_str(pad_binds[j].key, "none"); }
 	pad_map[i] = button;
 	settings_set_str(pad_binds[i].key, pad_bind_button_name(button));
 	settings_save();
 	return 1;
 }
-void window_pad_reset(void) { for (int i = 0; i < PAD_N; i++) settings_set_str(pad_binds[i].key, ""); settings_save(); pad_reload(); }
+void window_pad_reset(void) { if(*profile_key){settings_set_str(profile_key,"");settings_save();pad_reload();return;} for (int i = 0; i < PAD_N; i++) settings_set_str(pad_binds[i].key, ""); settings_save(); pad_reload(); }
 /* a game's raw-look hook, once per game frame: the mouse's motion since its last call, in counts (y down),
  * and whether the mouse is looking at all (0: nothing to apply, the deltas are 0) */
 /* RECOMP_INPUT_MOUSE="from-to:dx,dy;...": mouse counts per call over presented-frame ranges -- a headless
@@ -376,7 +446,26 @@ void window_set_size(int mult) {
  * picture would only be stretched. 1 = native (960:544, 1.765:1). */
 static volatile uint32_t win_pw, win_ph;   /* the swapchain's size in pixels, as the present loop last saw it */
 int window_aspect_supported(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_ASPECT_HOOK"); v = e && *e == '1'; } return v; }
+void jail_resize(int mode) {
+    if (!win || window_get_fullscreen()) return;
+    int w, h;
+    SDL_GetWindowSize(win, &w, &h);
+    float ratio = jail_window_ratio(mode);
+    if (!SDL_SetWindowAspectRatio(win, ratio, ratio))
+        fprintf(stderr, "JAIL window aspect: %s\n", SDL_GetError());
+    SDL_Rect bounds;
+    if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(win), &bounds)) {
+        if (h > bounds.h) h = bounds.h;
+        if (h * ratio > bounds.w) h = (int)(bounds.w / ratio);
+        int x,y;
+        SDL_GetWindowPosition(win, &x, &y);
+        w = (int)(h * ratio + .5f);
+        SDL_SetWindowSize(win, w, h);
+        if (x + w > bounds.x + bounds.w) SDL_SetWindowPosition(win, bounds.x + bounds.w - w, y);
+    } else SDL_SetWindowSize(win, (int)(h * ratio + .5f), h);
+}
 float window_aspect_widen(void) {
+    if (jail_display()) return jail_shape(settings_int("jail_aspect", 0), win_pw, win_ph);
 	if (!window_aspect_supported()) return 1.0f;
 	static const char *env = (const char *)-1; if (env == (const char *)-1) env = getenv("RECOMP_ASPECT");   /* (read once: this runs per draw) */
 	char b[16]; if (env) snprintf(b, sizeof b, "%s", env); else settings_str("aspect_ratio", "native", b, sizeof b);   /* RECOMP_ASPECT wins (headless tests) */
@@ -398,7 +487,7 @@ float window_aspect_widen(void) {
 static void present_rect(float ww, float wh, float sw, float sh,
                           float *sx, float *sy, float *sw_out, float *sh_out,
                           float *dx, float *dy, float *dw, float *dh) {
-	switch (aspect_mode) {
+	switch (jail_display() ? ASPECT_FIT : aspect_mode) {
 	case ASPECT_STRETCH:
 		*sx = 0; *sy = 0; *sw_out = sw; *sh_out = sh;
 		*dx = 0; *dy = 0; *dw = ww; *dh = wh;
@@ -412,12 +501,34 @@ static void present_rect(float ww, float wh, float sw, float sh,
 	}
 	default: {   /* ASPECT_FIT: the whole frame, letterboxed, shown window_aspect_widen() times wider than native */
 		float ew = sh * (960.0f / 544.0f) * window_aspect_widen();   /* the picture's width at this height: its shape, not the frame's pixel ratio (gfx_gpu.c may render it wider) */
-		float s = ww / ew < wh / sh ? ww / ew : wh / sh;
+		float x0=0, width=ww;
+#ifdef __ANDROID__
+        if (osb_panels && window_osb_shown() && win) {
+            int w,h;
+            if (SDL_GetWindowSize(win,&w,&h) && w>0 && h>0) {
+                OsbLayout layout;
+                window_osb_layout(&layout,w,h,osb_size);
+                float left,right;
+                osb_picture_span(&layout,&left,&right);
+                x0=ww*left/w;
+                width=ww*(right-left)/w;
+            }
+        }
+#endif
+        float s = fminf(width / ew, wh / sh);
 		*sx = 0; *sy = 0; *sw_out = sw; *sh_out = sh;
-		*dw = ew * s; *dh = sh * s; *dx = (ww - *dw) * 0.5f; *dy = (wh - *dh) * 0.5f;
+		*dw = ew * s; *dh = sh * s; *dx = x0+(width - *dw) * 0.5f; *dy = (wh - *dh) * 0.5f;
 	}
 	}
 }
+/* Map panel coordinates through the same safe area as the sprite viewport. */
+static void jail_panel(float *x, float *y, float *w, float *h) {
+    if (!jail_display()) return;
+    float k = window_aspect_widen();
+    if (k > 1) { *x += .5f * (*w - *w/k); *w /= k; }
+    else { *y += .5f * (*h - *h*k); *h *= k; }
+}
+
 /* the mouse (window points) as a front-panel position, through present_rect's own picture (fit,
  * stretch or filled and cropped). Outside the visible picture: 0, unless clamping a drag to its
  * edge. present_rect's source rect is in 960x544 "screen" points; the touch panel is exactly double
@@ -427,6 +538,7 @@ static int mouse_to_touch(float mx, float my, int clamp, int *tx, int *ty) {
 	if (w <= 0 || h <= 0) return 0;
 	float sx, sy, sw, sh, dx, dy, dw, dh;
 	present_rect((float)w, (float)h, 960.f, 544.f, &sx, &sy, &sw, &sh, &dx, &dy, &dw, &dh);
+	jail_panel(&dx, &dy, &dw, &dh);
 	float u = (mx - dx) / dw, v = (my - dy) / dh;
 	if (!clamp && (u < 0 || u >= 1 || v < 0 || v >= 1)) return 0;
 	u = u < 0 ? 0 : u > 0.9999f ? 0.9999f : u; v = v < 0 ? 0 : v > 0.9999f ? 0.9999f : v;
@@ -441,6 +553,7 @@ static void touch_to_point(int tx, int ty, float *x, float *y) {
 	int w = 0, h = 0; SDL_GetWindowSize(win, &w, &h);
 	float sx, sy, sw, sh, dx, dy, dw, dh;
 	present_rect((float)w, (float)h, 960.f, 544.f, &sx, &sy, &sw, &sh, &dx, &dy, &dw, &dh);
+	jail_panel(&dx, &dy, &dw, &dh);
 	*x = dx + (tx * 0.5f - sx) / sw * dw; *y = dy + (ty * 0.5f - sy) / sh * dh;
 }
 
@@ -568,7 +681,7 @@ static void screen_finger(const SDL_Event *e) {
 			osb_update(); return;
 		}
 		if (e->type == SDL_EVENT_FINGER_DOWN && shown) {
-			osb_layout(&osb_L, (float)w, (float)h, osb_size);
+			window_osb_layout(&osb_L, (float)w, (float)h, osb_size);
 			const int c = osb_hit(&osb_L, mx, my);
 			if (c >= 0) for (int j = 0; j < ST_FINGERS; j++) if (!osb_fdown[j]) {
 				osb_fdown[j] = 1; osb_fid[j] = e->tfinger.fingerID; osb_fctl[j] = c; osb_fx[j] = mx; osb_fy[j] = my;
@@ -986,6 +1099,10 @@ void window_present(uint32_t base, uint32_t w, uint32_t h, uint32_t pitch) {
 	pthread_mutex_unlock(&lock);
 }
 
+#include "jail_create.h"
+#include "jail_dialog.h"
+#include "jail_slots.h"
+#include "jail_pc.h"
 void window_input(uint32_t *b, uint8_t s[4]) {
 	*b = buttons & ~(L3 | R3 | PAD_L2 | PAD_R2);
 	for (int i = 0; i < 4; i++) s[i] = sticks[i];
@@ -995,7 +1112,21 @@ void window_input(uint32_t *b, uint8_t s[4]) {
 	if (gesture_wanted()) s[2] = s[3] = 128;   /* a gesture window: the right stick flicks a swipe (window_touch_gesture_hint) */
 	if (twist_wanted() && !kbm_on) s[0] = s[1] = s[2] = s[3] = 128;   /* a twist: the sticks are its fingers (window_touch_twist_hint) */
 	if (tilt_section && (kbm_on || !pad_gyro)) s[0] = 128;   /* a tilt section: left/right is the tilt (A / D, a gyro-less pad's stick), not a step or a steer */
-	*b |= osb_buttons;   /* (UI-01n) the on-screen buttons: pressed with whatever else is */
+	#ifdef __ANDROID__
+    *b |= osb_taps();
+#endif
+    *b |= osb_buttons;   /* (UI-01n) the on-screen buttons: pressed with whatever else is */
+	if(jail_display()) {
+        *b = pc_guest_buttons(*b) | pc_input();
+        if (jail_create_state() != JC_IDLE) {
+            *b = jail_create_input(display_frames()) ? CIRCLE : 0;
+            return;
+        }
+#ifdef RECOMP_JAIL_TEXT
+        *b |= jail_dialog_input(display_frames());
+        *b |= jail_slots_input(display_frames(),*b);
+#endif
+    }
 	for (int k = 0; k < 2; k++) if (osb_stick_on[k]) { s[2 * k] = osb_sv[2 * k]; s[2 * k + 1] = osb_sv[2 * k + 1]; }
 }
 /* a PS TV's pad (display.c: the "2" reads of port 1): the handheld's L and R are its L1 and R1, as a PS TV gives them to a
@@ -1050,21 +1181,36 @@ static void pad_press(SDL_Gamepad *pad, int b, int dn) {
 	if (dn) buttons |= pad_binds[i].bit; else buttons &= ~pad_binds[i].bit;
 }
 /* display.c's layout card is offered only with a controller there: SDL's own list too, before the loop has seen its event */
-static int pad_connected;   /* (the window loop's gamepad, for other threads) */
 static void pad_close(SDL_Gamepad **pp) {   /* the player's controller let go: nothing it held stays held */
 	if (!*pp) return;
-	SDL_CloseGamepad(*pp); *pp = 0;
-	__atomic_store_n(&pad_connected, 0, __ATOMIC_RELAXED); pad_gyro = 0; motion_lost(); gamepad_touch_release(); buttons = 0; for (int i = 0; i < 4; i++) { sticks[i] = 128; raw_axis[i] = 0; }
+	SDL_CloseGamepad(*pp); *pp = 0; jail_pad_select(NULL);pad_reload();
+	__atomic_store_n(&pad_connected, 0, __ATOMIC_RELAXED);
+    pc_device(-1);
+    pad_gyro = 0; motion_lost(); gamepad_touch_release(); buttons = 0; for (int i = 0; i < 4; i++) { sticks[i] = 128; raw_axis[i] = 0; }
 }
 static void pad_choose(SDL_Gamepad **pp) {   /* (UI-02b) open the chosen controller, else the first connected one */
 	int n = 0; SDL_JoystickID *ids = SDL_GetGamepads(&n);
-	const char *names[16]; const int m = n < 16 ? n : 16;
+#ifdef __ANDROID__
+    /* Some AVDs report the emulated keyboard as a gamepad. */
+    int count = 0;
+    for (int i = 0; i < n; ++i) {
+        const char *name = SDL_GetGamepadNameForID(ids[i]);
+        if (name && !SDL_strcasecmp(name,"qwerty2")) continue;
+        ids[count++] = ids[i];
+    }
+    n = count;
+#endif
+    const char *names[16]; const int m = n < 16 ? n : 16;
 	for (int i = 0; i < m; i++) { const char *nm = SDL_GetGamepadNameForID(ids[i]); names[i] = nm ? nm : ""; }
 	const int k = device_pick(names, m, pad_want);
 	const SDL_JoystickID want = k >= 0 ? ids[k] : 0, cur = *pp ? SDL_GetGamepadID(*pp) : 0;
 	if (want != cur) {
 		pad_close(pp);
 		if (want && (*pp = SDL_OpenGamepad(want)) != 0) {
+#ifdef __ANDROID__
+            osb_release();
+#endif
+            jail_pad_select(*pp);pad_reload();pc_device(SDL_GetGamepadType(*pp));
 			__atomic_store_n(&pad_connected, 1, __ATOMIC_RELAXED);
 			/* a DS4/DualSense's gyroscope and accelerometer stream only once asked for (SDL's HIDAPI driver) */
 			int g = SDL_GamepadHasSensor(*pp, SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(*pp, SDL_SENSOR_GYRO, true);
@@ -1130,7 +1276,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 	}
 	int scale = getenv("RECOMP_SCALE") ? atoi(getenv("RECOMP_SCALE")) : 1;
 	if (scale < 1) scale = 1;
-	{ const char *name = getenv("RECOMP_GAME_NAME"); win = SDL_CreateWindow(name && *name ? name : "Tokyo Ghoul: JAIL", 960 * scale, 544 * scale, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY); }
+	{ const char *name = getenv("RECOMP_GAME_NAME"); win = SDL_CreateWindow(name && *name ? name : "Tokyo Ghoul: JAIL", (int)(544 * scale * (jail_display() ? jail_window_ratio(settings_int("jail_aspect",0)) : 960.f/544) + .5f), 544 * scale, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY); }
+    if (win && jail_display()) jail_resize(settings_int("jail_aspect",0));
 	{	/* the app icon (assets/brand): the install's, as vitarecomp run names it (an AppImage's moves on every start), else
 		 * the one the build saw */
 		const char *ip = getenv("RECOMP_ICON");
@@ -1177,7 +1324,11 @@ void window_run(void *(*fn)(void *), void *arg) {
 	 * scripted test that cares what the window looks like */
 	{ char b[16]; settings_str("aspect", "fit", b, sizeof b);
 	  aspect_mode = !strcmp(b, "stretch") ? ASPECT_STRETCH : !strcmp(b, "fill") ? ASPECT_FILL : ASPECT_FIT; }   /* window_set_aspect also saves: read it in directly instead, nothing changed yet */
-	if (settings_int("fullscreen", 0)) SDL_SetWindowFullscreen(win, true);
+	#ifdef __ANDROID__
+    SDL_SetWindowFullscreen(win, true);
+#else
+    if (settings_int("fullscreen", 0)) SDL_SetWindowFullscreen(win, true);
+#endif
 	if (gpu) overlay_init(gpu, win, SDL_GetGPUSwapchainTextureFormat(gpu, win));
 	SDL_Gamepad *pad = 0;
 	int pad_back = 0, pad_start = 0, pad_combo_latch = 0, pad_start_solo = 0;   /* (U12c) solo: Start pressed and released with no Select */
@@ -1191,6 +1342,33 @@ void window_run(void *(*fn)(void *), void *arg) {
 		SDL_Event e;
 		finger_script();
 		while (SDL_PollEvent(&e)) {
+            /* Process device changes even during modal dialogs or a paused game. */
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) {
+                    pad_back = pad_start = pad_combo_latch = pad_start_solo = 0;
+                    pad_close(&pad);
+                }
+                pad_choose(&pad);
+                if (e.type == SDL_EVENT_GAMEPAD_ADDED && pad && !overlay_is_open()) overlay_pad_added();
+            }
+            if(jail_display()){
+                if(overlay_pad_capturing() && (e.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+                   e.type==SDL_EVENT_GAMEPAD_BUTTON_UP || e.type==SDL_EVENT_GAMEPAD_AXIS_MOTION)){
+                    SDL_JoystickID which=e.type==SDL_EVENT_GAMEPAD_AXIS_MOTION?e.gaxis.which:e.gbutton.which;
+                    if(pad && which==SDL_GetGamepadID(pad))overlay_process_event(&e);
+                    continue;
+                }
+                if(e.type==SDL_EVENT_KEY_DOWN || e.type==SDL_EVENT_MOUSE_BUTTON_DOWN || e.type==SDL_EVENT_MOUSE_WHEEL) {
+#ifdef __ANDROID__
+                    if (!pad && (e.type!=SDL_EVENT_MOUSE_BUTTON_DOWN || e.button.which!=SDL_TOUCH_MOUSEID))
+#endif
+                        pc_device(-1);
+                }
+                if(pad && ((e.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.which==SDL_GetGamepadID(pad)) ||
+                    (e.type==SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.which==SDL_GetGamepadID(pad) && abs(e.gaxis.value)>16000)))
+                    pc_device(SDL_GetGamepadType(pad));
+                if(e.type==SDL_EVENT_WINDOW_FOCUS_LOST || e.type==SDL_EVENT_KEY_DOWN || e.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN)pc_cancel();
+            }
 			/* _exit, not SDL_Quit()+exit(): the game thread is still running and may be mid-call
 			 * into SDL (audio_output, window_present) or guest code; tearing down SDL subsystems
 			 * out from under it raced into a SIGSEGV at a null host function pointer. The OS
@@ -1217,6 +1395,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 				__atomic_store_n(&mouse_dx_q8, 0, __ATOMIC_RELAXED);
 				__atomic_store_n(&mouse_dy_q8, 0, __ATOMIC_RELAXED);
 			}
+            if (e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN && jail_display())
+                jail_resize(settings_int("jail_aspect",0));
 			/* fullscreen however it was entered or left -- the window's own button (macOS's green one), the OS's
 			 * shortcut, the menu -- is the setting: the next game starts the same way */
 			if ((e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) && settings_int("fullscreen", 0) != (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN)) {
@@ -1266,10 +1446,20 @@ void window_run(void *(*fn)(void *), void *arg) {
 			}
 			/* exclusive while open: the menu gets every key/mouse/gamepad event instead of the game
 			 * (which is paused anyway -- display.c) */
-			if (overlay_is_open()) { overlay_process_event(&e); continue; }
+            if (overlay_is_open()) { overlay_process_event(&e); continue; }
 			/* the save-data dialog waiting on the player (overlay_dialog_active): it has the keys and the mouse;
 			 * the game is polling the dialog, not the pad */
 			if (overlay_dialog_active()) { overlay_process_event(&e); continue; }
+#ifdef RECOMP_JAIL_TEXT
+            if (jail_display() && e.type==SDL_EVENT_KEY_DOWN &&
+                (e.key.key==SDLK_RETURN || e.key.key==SDLK_KP_ENTER || e.key.key==SDLK_SPACE)) {
+                JailDialog dialog;
+                if (jail_dialog_view(&dialog)) {
+                    if (!e.key.repeat && dialog.selected>=0) jail_dialog_click(dialog.serial,dialog.selected);
+                    continue;
+                }
+            }
+#endif
 			/* closed: ImGui still sees the mouse (and the window's focus/enter/leave), so the menu bar can
 			 * show on a hover at the top edge; a press or a move it has claimed (the pointer over the bar,
 			 * a menu or the pull tab, as of the last frame drawn) never becomes a touch below. A release
@@ -1279,15 +1469,45 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL ||
 			    e.type == SDL_EVENT_WINDOW_MOUSE_ENTER || e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE || e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
 				overlay_process_event(&e);
+#ifdef RECOMP_JAIL_TEXT
+				if (jail_display() && e.type==SDL_EVENT_MOUSE_BUTTON_DOWN &&
+				    e.button.button==SDL_BUTTON_LEFT && (jail_dialog_view(NULL) || jail_slots_view(NULL))) continue;
+#endif
 				if (overlay_mouse_captured() && e.type != SDL_EVENT_MOUSE_BUTTON_UP) continue;
 			}
 			/* a touchscreen's fingers (screen_finger). SDL also makes the first finger the mouse (which == SDL_TOUCH_MOUSEID):
 			 * that stops here, after the menu bar has seen it, so a tap never fires, looks, captures the mouse or switches
 			 * the input to keyboard + mouse */
-			if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) { screen_finger(&e); continue; }
+			if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) {
+                screen_finger(&e);
+#ifdef __ANDROID__
+                if (!pad && e.type==SDL_EVENT_FINGER_DOWN && window_osb_shown()) pc_device(-1);
+#endif
+                continue;
+            }
 			if ((e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) || ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.which == SDL_TOUCH_MOUSEID)) continue;
+            if(jail_display() && pc_mouse(&e))continue;
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F12) { extern void gfxcap_request(void); gfxcap_request(); fprintf(stderr, "capture requested (F12)\n"); }
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F1) metrics_osd_cycle();
+            if (jail_display() && e.type==SDL_EVENT_KEY_DOWN && e.key.key==SDLK_F3 && !e.key.repeat) {
+                pc_click(0,0,5);
+                continue;
+            }
+            if (e.type==SDL_EVENT_KEY_DOWN && (e.key.key==SDLK_F5 || e.key.key==SDLK_F9) &&
+                jail_display() && getenv("JAIL_SNAPSHOT_DIR")) {
+                if(!e.key.repeat){
+                    char path[2048];
+                    int quick=e.key.key==SDLK_F5;
+                    const char *lang=getenv("JAIL_UI_LANG");
+                    int jp=lang && !strcmp(lang,"JP"),en=lang && !strcmp(lang,"EN");
+                    if(snprintf(path,sizeof path,"%s/%s",getenv("JAIL_SNAPSHOT_DIR"),quick?"quick":"history")<(int)sizeof path &&
+                       SDL_SaveFile(path,"1",1)){
+                        overlay_toast_titled("JAIL",quick?(jp?"セーブデータをバックアップ中":en?"Backing up saved progress":"Копирование сохранений"):
+                            (jp?"ランチャーで履歴を表示":en?"Save history in launcher":"История сохранений в лаунчере"),2.0);
+                    }
+                }
+                continue;
+            }
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F5) {   /* a marker in the log: "that just happened" for a bug report (a doubled voice line, a glitch) */
 				static int n; n++; extern uint64_t display_frames(void);
 				fprintf(stderr, "user mark %d at frame %llu\n", n, (unsigned long long)display_frames());
@@ -1313,9 +1533,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 					if (dn) { kbm_used(); kbm_auto = 1; snprintf(kbm_why, sizeof kbm_why, "the key %s", SDL_GetKeyName(e.key.key)); }
 				}
 			}
-			if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) pad_close(&pad);
-			if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED) pad_choose(&pad);   /* (UI-02b: the chosen one, else the first) */
-			if (e.type == SDL_EVENT_GAMEPAD_ADDED) overlay_pad_added();   /* (HINT-01: its menu buttons, briefly) */
+
 			if (e.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE) {
 				if (e.gsensor.sensor == SDL_SENSOR_ACCEL) motion_feed_accel(e.gsensor.data, e.gsensor.sensor_timestamp);
 				else if (e.gsensor.sensor == SDL_SENSOR_GYRO) motion_feed_gyro(e.gsensor.data, e.gsensor.sensor_timestamp);
@@ -1404,17 +1622,19 @@ void window_run(void *(*fn)(void *), void *arg) {
 		{	/* keyboard + mouse, once a loop: which scheme, the capture, WASD as the left stick, the look's stand-in */
 			static uint64_t last; uint64_t t = now_us(); double dt = last ? (t - last) / 1e6 : 0; last = t;
 			if (dt > 0.1) dt = 0.1;
-			static int loaded; if (!loaded) { loaded = 1; kb_reload(); pad_reload(); }
-			if (pad_rechoose) { pad_rechoose = 0; pad_choose(&pad); }   /* (UI-02b: "pad_device" read anew -- at start, and as the menu closes) */
+			static int loaded; if (!loaded) { loaded = 1; kb_reload(); pad_reload(); pc_device(pad?SDL_GetGamepadType(pad):-1); }
+			if(jail_display()) jail_pad_poll(pad,overlay_is_open());
+            if (pad_rechoose) { pad_rechoose = 0; pad_choose(&pad); }   /* (UI-02b: "pad_device" read anew -- at start, and as the menu closes) */
 			char mb[8]; const char *mode = settings_str("input_mode", "auto", mb, sizeof mb);
 			int on = !strcmp(mode, "kbm") ? 1 : !strcmp(mode, "pad") ? 0 : kbm_auto;
 			const int pstv = display_pstv_active();   /* the PS TV layout is a controller's only: no keyboard-and-mouse scheme, no capture */
 			if (on && pstv) { kbm_used(); on = 0; }
 			static int said;
+			if(jail_display())on=0;
 			if (on != kbm_on) { extern uint64_t display_frames(void); fprintf(stderr, "    input: %s (%s%s, frame %llu)\n", on ? "keyboard and mouse" : "the controller", strcmp(mode, "auto") ? "Play with: " : "", strcmp(mode, "auto") ? mode : kbm_why[0] ? kbm_why : "start", (unsigned long long)display_frames()); }
 			if (on && !kbm_on && !said) { said = 1; overlay_toast_titled("Keyboard & mouse", "The mouse looks and aims -- hold [Alt] for the cursor\nControls: [F10]", 6.0); }
 			kbm_on = on;
-			int want = (on || (window_raw_look() && !pstv)) && settings_int("mouse_look", 1) && !overlay_is_open() && !overlay_dialog_active() && win && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) && !(SDL_GetModState() & SDL_KMOD_ALT);
+			int want = !jail_display() && (on || (window_raw_look() && !pstv)) && settings_int("mouse_look", 1) && !overlay_is_open() && !overlay_dialog_active() && win && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) && !(SDL_GetModState() & SDL_KMOD_ALT);
 			/* SDL's own state, not just ours: the system can drop the capture behind our back (a focus change as
 			 * the window opens, say) and rel_on then claimed a capture that wasn't there -- the pointer showed,
 			 * left the window and stopped tracking at its edge. Re-applied whenever the two disagree. */
@@ -1612,10 +1832,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 		{	/* the menu just closed (any way: F10, Escape, a pad combo, its Resume button): the sticks moved
 			 * while it had the events -- a stick let go with the menu up would otherwise stay deflected */
 			static int was_open; int open = overlay_is_open() || overlay_dialog_active();   /* (the save dialog too) */
-			if (open && !was_open) { buttons = 0; touch_down = 0; gamepad_touch_release(); for (int i = 0; i < KB_N; i++) kb_binds[i].held = 0; overlay_input_lost(); }   /* let go of what was held as it opened (and ImGui of what it last saw held) */
+			if (open && !was_open) { pc_cancel(); buttons = 0; touch_down = 0; gamepad_touch_release(); for (int i = 0; i < KB_N; i++) kb_binds[i].held = 0; overlay_input_lost(); }   /* let go of what was held as it opened (and ImGui of what it last saw held) */
 			if (was_open && !open) {
 				overlay_input_lost();   /* (a press that closed it -- Cross on Resume -- is released to the game: ImGui must not keep it held) */
-				kb_reload(); pad_reload();   /* (the Controls page may have rebound keys, or the "L and R buttons" swap changed the pad's defaults) */
+				kb_reload(); pad_reload(); pc_device(pad && jail_pc_family()?SDL_GetGamepadType(pad):-1);   /* (the Controls page may have rebound keys, or the "L and R buttons" swap changed the pad's defaults) */
 				for (int i = 0; i < 4; i++) raw_axis[i] = pad ? SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i) : 0;
 				stick_set(0); stick_set(1);   /* (UI-04b; with no pad: 128, as before) */
 				pad_resync(pad);   /* and L and R: one held through the menu sends no new event (the other pair, held through, waits for a new press) */

@@ -1,0 +1,28 @@
+Tokyo Ghoul JAIL Recompiled — Linux Experimental (x86-64)
+
+Extract the whole directory on a Linux filesystem with execution enabled.
+From that directory run the following command.
+
+    ./"Tokyo Ghoul JAIL"
+
+Use a modern glibc desktop with Vulkan drivers, X11 or XWayland and the Qt
+xcb dependencies (including libxcb-cursor0 on Debian). Python, Qt, SDL3
+and the native compiler are bundled. On Steam, add the same executable
+as a non-Steam game and leave compatibility tools disabled.
+
+Select your own PCSG00615 .pkg, work.bin and PSVUPDAT.PUP on the installation
+tab, or put them in data/ before launch. Install once and wait for local
+compilation. Allow several GB of free space. On low-memory machines try
+JOBS=2 ./"Tokyo Ghoul JAIL". User files, logs, builds and saves are under
+${XDG_DATA_HOME:-$HOME/.local/share}/TokyoGhoulJAIL/JAIL by default.
+Compiler cache lives under ${XDG_CACHE_HOME:-$HOME/.cache}/TokyoGhoulJAIL.
+
+Graphics > Handheld / 16:10 selects fullscreen, 2x rendering, 60 fps target,
+4x anisotropic filtering, FXAA and no MSAA. Use 1x rendering if needed.
+F10 opens the in-game overlay. In the launcher use LB/RB for tabs, D-pad
+or left stick to navigate, A to select, B for back and Start to play.
+Use --no-pad to disable launcher controller navigation. File pickers may
+require mouse or keyboard. Steam Deck hardware validation is pending.
+
+See LICENSE, THIRD_PARTY.md, licenses/, sources/ and runtime/platform/linux/
+for license information, multimedia library sources and build instructions.

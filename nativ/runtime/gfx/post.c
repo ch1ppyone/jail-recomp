@@ -4,7 +4,7 @@
  * pixels -- then AMD's Contrast Adaptive Sharpening at the window's output resolution, after the
  * downscale, to give back the crispness a supersampled image loses on the way down.
  *
- *   settings "post_aa"  0 | 1 (default 1)    FXAA          (RECOMP_POST_AA wins)
+ *   settings "post_aa"  0 | 1 | 2 (JAIL Metal) FXAA          (RECOMP_POST_AA wins)
  *   settings "sharpen"  0..1  (default 0.35) CAS strength  (RECOMP_SHARPEN wins; 0 = off)
  *
  * The shaders are Metal Shading Language here, with SPIR-V twins for Vulkan (runtime/gfx/shaders/post.vert,
@@ -25,7 +25,7 @@ static const char post_msl[] =
 	"using namespace metal;\n"
 	"struct VOut { float4 pos [[position]]; };\n"
 	"vertex VOut post_vs(uint vid [[vertex_id]]) { float2 p = float2((vid << 1) & 2, vid & 2); VOut o; o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0); return o; }\n"
-	"struct PostU { float2 rcp; float2 origin; float4 k; };\n"   /* k.x: sharpness */
+	"struct PostU { float2 rcp; float2 origin; float4 k; };\n"   /* k.x: FXAA profile or CAS strength */
 	"static float lum(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }\n"
 	"static float3 tap(texture2d<float> t, sampler s, float2 uv) { return t.sample(s, uv, level(0.0)).rgb; }\n"
 	/* FXAA 3.11 quality: local contrast test, edge direction, a walk along the edge in both directions to
@@ -37,7 +37,7 @@ static const char post_msl[] =
 	"  float lN = lum(tap(t, s, uv + float2(0.0, -r.y))), lS = lum(tap(t, s, uv + float2(0.0, r.y)));\n"
 	"  float lE = lum(tap(t, s, uv + float2(r.x, 0.0))), lW = lum(tap(t, s, uv + float2(-r.x, 0.0)));\n"
 	"  float lMin = min(lM, min(min(lN, lS), min(lE, lW))), lMax = max(lM, max(max(lN, lS), max(lE, lW))), range = lMax - lMin;\n"
-	"  if (range < max(0.0312, lMax * 0.125)) return float4(cM, 1.0);\n"
+	"  if (range < (u.k.x>1.5 ? max(0.018, lMax*0.085) : max(0.0312, lMax * 0.125))) return float4(cM, 1.0);\n"
 	"  float lNW = lum(tap(t, s, uv + float2(-r.x, -r.y))), lNE = lum(tap(t, s, uv + float2(r.x, -r.y)));\n"
 	"  float lSW = lum(tap(t, s, uv + float2(-r.x, r.y))), lSE = lum(tap(t, s, uv + float2(r.x, r.y)));\n"
 	"  float lNS = lN + lS, lWE = lW + lE;\n"
@@ -65,9 +65,12 @@ static const char post_msl[] =
 	"  float fOff = right ? pOff : 0.0;\n"
 	"  float lAll = (1.0 / 12.0) * (2.0 * (lNS + lWE) + lNW + lNE + lSW + lSE);\n"
 	"  float sp = clamp(abs(lAll - lM) / range, 0.0, 1.0); sp = (-2.0 * sp + 3.0) * sp * sp;\n"
-	"  fOff = max(fOff, sp * sp * 0.75);\n"
+	"  fOff = max(fOff, sp * sp * (u.k.x>1.5 ? 0.42 : 0.75));\n"
 	"  float2 fuv = uv; if (horz) fuv.y += fOff * stepL; else fuv.x += fOff * stepL;\n"
-	"  return float4(tap(t, s, fuv), 1.0);\n"
+	"  float3 filtered = tap(t, s, fuv);\n"
+    /* Preserve fine high-contrast ink where the centre is a local extremum. */
+    "  if(u.k.x>1.5){float thin = abs(lM - lAll)/range; filtered=mix(filtered,cM,0.65*smoothstep(0.40,0.82,thin));}\n"
+    "  return float4(filtered, 1.0);\n"
 	"}\n"
 	/* CAS: each pixel pulled away from its 4 neighbours by a weight that shrinks where the local 3x3 range
 	 * is already high (no ringing on hard edges) */
@@ -80,7 +83,9 @@ static const char post_msl[] =
 	"  mn += min(mn, min(min(a, c), min(g, i))); mx += max(mx, max(max(a, c), max(g, i)));\n"
 	"  float3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, float3(1e-5)), 0.0, 1.0));\n"
 	"  float3 w = amp * (-1.0 / mix(8.0, 5.0, clamp(u.k.x, 0.0, 1.0)));\n"
-	"  return float4(clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0), 1.0);\n"
+    "  float3 rgb = u.k.x > 0 ? clamp((b*w+d*w+f*w+h*w+e)/(1.0+4.0*w),0.0,1.0) : e;\n"
+    "  rgb = mix(float3(dot(rgb,float3(.299,.587,.114))),rgb,u.k.y);\n"
+    "  return float4(clamp((rgb-.5)*u.k.z+.5,0.0,1.0),1.0);\n"
 	"}\n";
 
 typedef struct { float rcp[2], origin[2], k[4]; } PostU;
@@ -136,14 +141,20 @@ static SDL_GPUTexture *ensure(SDL_GPUDevice *gpu, SDL_GPUTexture **t, uint32_t *
 	*t = SDL_CreateGPUTexture(gpu, &ci); *tw = w; *th = h; if (tl) *tl = levels;
 	return *t;
 }
+static float grade(const char *key) {
+    const char *id=getenv("RECOMP_TITLE");
+    if (!id || strcmp(id,"PCSG00615")) return 1.f;
+    int x=settings_int(key,100);
+    return (x<50?50:x>150?150:x)*.01f;
+}
 static void pass(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *dst, SDL_GPULoadOp load, SDL_GPUGraphicsPipeline *p, SDL_GPUTexture *src,
-                 float vx, float vy, float vw, float vh, float sharp) {
+                 float vx, float vy, float vw, float vh, float sharp, float sat, float contrast) {
 	SDL_GPUColorTargetInfo ct = { .texture = dst, .load_op = load, .store_op = SDL_GPU_STOREOP_STORE, .clear_color = { 0, 0, 0, 1 } };
 	SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &ct, 1, NULL);
 	SDL_GPUViewport v = { vx, vy, vw, vh, 0.0f, 1.0f }; SDL_SetGPUViewport(rp, &v);
 	SDL_BindGPUGraphicsPipeline(rp, p);
 	SDL_GPUTextureSamplerBinding b = { .texture = src, .sampler = smp }; SDL_BindGPUFragmentSamplers(rp, 0, &b, 1);
-	PostU u = { { 1.0f / vw, 1.0f / vh }, { vx, vy }, { sharp, 0, 0, 0 } };
+	PostU u = { { 1.0f / vw, 1.0f / vh }, { vx, vy }, { sharp, sat, contrast, 0 } };
 	SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
 	SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
 	SDL_EndGPURenderPass(rp);
@@ -157,20 +168,27 @@ int post_present(SDL_GPUDevice *gpu, SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *
                  float px, float py, float pw, float ph, SDL_GPUTexture *swap, SDL_GPUTextureFormat swap_fmt, float dx, float dy, float dw, float dh) {
 	const char *e = getenv("RECOMP_POST_AA"), *k = getenv("RECOMP_SHARPEN");
 	extern int gfx_gpu_fsr_active(void);
-	int aa = e ? atoi(e) != 0 : settings_int("post_aa", 1) != 0 && !gfx_gpu_fsr_active();   /* (FSR anti-aliases the 3D frame itself: FXAA over it would only blur) */
+	int initial=1;
+#if defined(__APPLE__) && defined(RECOMP_JAIL_TEXT)
+    const char *id=getenv("RECOMP_TITLE");
+    if(id && !strcmp(id,"PCSG00615"))initial=2;
+#endif
+    int aa = e ? atoi(e) : gfx_gpu_fsr_active()?0:settings_int("post_aa",initial);   /* (FSR anti-aliases the 3D frame itself: FXAA over it would only blur) */
 	float sharp = k ? (float)atof(k) : (float)settings_float("sharpen", 0.35);
 	if (sharp < 0) sharp = 0; if (sharp > 1) sharp = 1;
-	if ((!aa && sharp <= 0) || !src || dw < 1 || dh < 1 || !setup(gpu, swap_fmt)) return 0;
+	float sat=grade("jail_sat"), contrast=grade("jail_contrast");
+	int graded=sat!=1.f || contrast!=1.f;
+	if ((!aa && sharp <= 0 && !graded) || !src || dw < 1 || dh < 1 || !setup(gpu, swap_fmt)) return 0;
 	SDL_GPUTexture *cur = src;
 	if (aa) {   /* FXAA at the frame's own resolution, into a copy with the same mip levels (rebuilt from it) */
 		if (!ensure(gpu, &aa_tex, &aa_w, &aa_h, &aa_l, sw, sh, levels)) return 0;
-		pass(cmd, aa_tex, SDL_GPU_LOADOP_DONT_CARE, p_fxaa, src, 0, 0, (float)sw, (float)sh, 0);
+		pass(cmd, aa_tex, SDL_GPU_LOADOP_DONT_CARE, p_fxaa, src, 0, 0, (float)sw, (float)sh, (float)aa, 1, 1);
 		if (levels > 1) SDL_GenerateMipmapsForGPUTexture(cmd, aa_tex);
 		cur = aa_tex;
 	}
 	uint32_t lv = 0;   /* the smallest level still at least the size it is drawn at (as window.c's own blit) */
 	while (lv + 1 < levels && ph / (float)(2u << lv) >= dh && pw / (float)(2u << lv) >= dw) lv++;
-	if (sharp <= 0) {   /* AA only: the scaled blit straight into the swapchain */
+	if (sharp <= 0 && !graded) {   /* AA only: the scaled blit straight into the swapchain */
 		SDL_GPUBlitInfo bl = { .source = { .texture = cur, .mip_level = lv, .x = (Uint32)px >> lv, .y = (Uint32)py >> lv, .w = (Uint32)pw >> lv, .h = (Uint32)ph >> lv },
 			.destination = { .texture = swap, .x = (Uint32)dx, .y = (Uint32)dy, .w = (Uint32)dw, .h = (Uint32)dh },
 			.load_op = SDL_GPU_LOADOP_CLEAR, .clear_color = { 0, 0, 0, 1 }, .filter = SDL_GPU_FILTER_LINEAR };
@@ -183,6 +201,6 @@ int post_present(SDL_GPUDevice *gpu, SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *
 	SDL_GPUBlitInfo bl = { .source = { .texture = cur, .mip_level = lv, .x = (Uint32)px >> lv, .y = (Uint32)py >> lv, .w = (Uint32)pw >> lv, .h = (Uint32)ph >> lv },
 		.destination = { .texture = out_tex, .w = ow, .h = oh }, .load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_LINEAR };
 	SDL_BlitGPUTexture(cmd, &bl);
-	pass(cmd, swap, SDL_GPU_LOADOP_CLEAR, p_cas, out_tex, dx, dy, (float)ow, (float)oh, sharp);
+	pass(cmd, swap, SDL_GPU_LOADOP_CLEAR, p_cas, out_tex, dx, dy, (float)ow, (float)oh, sharp, sat, contrast);
 	return 1;
 }

@@ -216,6 +216,19 @@ static std::atomic<bool> g_quit_card;             /* the quit card is (overlay_q
 static std::atomic<int> g_layout_ask, g_layout_answer;   /* the layout card: asked, and its answer (1 touch, 2 PS TV) */
 static bool g_layout_card, g_layout_remember;
 
+#ifndef __ANDROID__
+namespace jail_menu {
+    static SDL_GPUDevice *manual_device;
+    static SDL_GPUCommandBuffer *manual_cmd;
+    namespace manual { static void close(); }
+    static void release_slots();
+    static void release_frame_art();
+	static bool active;
+	static void init(ImGuiIO &io);
+	static void reset();
+}
+#endif
+
 int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat color_fmt) {
 	if (!device) return 0;
 	if (g_ctx) return 1;   /* window.c calls this once at start-up; a repeat (shouldn't happen) is harmless */
@@ -228,6 +241,10 @@ int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat
 	ui::load_system_font(io);   /* an explicit face: without one, ImGui 1.92's own automatic choice (vector vs. bitmap)
 		depends on a DPI scale the headless path never sets, and picks a degenerate (zero-size) one */
 	ui::apply(15.0f, 1.0f);     /* the launcher's look (ui_theme.h), a point smaller: the menu sits over a 960x544 game */
+#ifndef __ANDROID__
+    jail_menu::manual_device=device;
+	jail_menu::init(io);
+#endif
 	/* (U12a) the menu's language: menu_lang, "auto" = the system's preference */
 	char ml[8]; const char *pref = settings_str("menu_lang", "auto", ml, sizeof ml);
 	int nloc = 0; SDL_Locale **locs = SDL_GetPreferredLocales(&nloc);
@@ -254,6 +271,11 @@ int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat
 void overlay_shutdown(void) {
 	if (!g_ctx) return;
 	ImGui::SetCurrentContext(g_ctx);
+#ifndef __ANDROID__
+    jail_menu::release_frame_art();
+    jail_menu::release_slots();
+    jail_menu::manual::close();
+#endif
 	ImGui_ImplSDLGPU3_Shutdown();
 	if (g_has_window) ImGui_ImplSDL3_Shutdown();
 	ImGui::DestroyContext(g_ctx);
@@ -261,9 +283,7 @@ void overlay_shutdown(void) {
 }
 
 int overlay_is_open(void) { return g_ctx && g_open; }
-/* This build plays without the in-game menu: the launcher owns the settings. RECOMP_NO_MENU=1 (the game's
- * pack RUN_ENV) makes every menu opening a no-op -- F10, the pad's PS/Guide, Select + Start and the
- * keyboard's PS binding. Onboarding cards (touch intro, controller layout, shader prep) still work. */
+/* RECOMP_NO_MENU still allows unattended builds to opt out of all hotkeys. */
 static bool menu_disabled(void) {
 	static int v = -1;
 	if (v < 0) v = std::getenv("RECOMP_NO_MENU") != nullptr;
@@ -273,7 +293,13 @@ static bool menu_disabled(void) {
  * or Game > Pause is on, whichever lasts longer (overlay_game_paused is what display.c and window.c's
  * audio actually poll) */
 static void apply_pause(void) { display_set_paused(g_open || g_paused); }
-void overlay_open(void) { if (g_ctx && !menu_disabled()) { intro_end(); g_open = true; apply_pause(); } }   /* (F10 over the touch card: it's skipped) */
+void overlay_open(void) {
+	if (!g_ctx || menu_disabled()) return;
+#ifndef __ANDROID__
+	if (jail_menu::active) jail_menu::reset();
+#endif
+	intro_end(); g_open = true; apply_pause();
+}   /* (F10 over the touch card: it's skipped) */
 static void intro_end(void) {   /* the touch card, done or skipped: never again */
 	if (!g_intro) return;
 	g_intro = false; settings_set_int("touch_intro_shown", 1); save_settings();
@@ -281,7 +307,14 @@ static void intro_end(void) {   /* the touch card, done or skipped: never again 
 }
 int overlay_intro_up(void) { return g_ctx && g_intro; }   /* (INTRO-01) */
 void overlay_intro_skip(void) { if (g_ctx) intro_end(); }
-void overlay_close(void) {   /* closing the menu resumes: a Game > Pause doesn't outlive it */
+static int g_pad_rebind = -1;   /* (U11) the Controller buttons' Change: the next pad button goes to this action */
+void overlay_close(void) {
+    g_pad_rebind=-1;
+#ifndef __ANDROID__
+    jail_menu::release_slots();
+    jail_menu::manual::close();
+#endif
+    /* closing the menu resumes: a Game > Pause doesn't outlive it */
 	if (g_layout_card) { g_layout_card = false; g_layout_ask = 0; g_layout_answer = 1; }   /* (Escape on the layout card: touch, the default) */
 	intro_end();
 	if (g_prep_card) { g_prep_card = false; gfx_gpu_shader_prep_skip(); }   /* (the card closed before the builds were done: Skip) */
@@ -307,11 +340,12 @@ extern "C" { int window_pad_count(void); const char *window_pad_label(int i); co
              int window_pad_bind(int i, int button); void window_pad_reset(void);
              const char *window_pad_group(int i); int window_pad_order(int k); }
 static int g_rebind = -1;   /* the Controls page's Rebind: the next key pressed goes to this action */
-static int g_pad_rebind = -1;   /* (U11) the Controller buttons' Change: the next pad button goes to this action */
+
 int overlay_pad_capturing(void) { return g_pad_rebind >= 0; }   /* (PAD-MAP: window.c leaves the PS button's press to the capture) */
 void overlay_process_event(const SDL_Event *event) {
 	if (!g_ctx || !g_has_window) return;
 	if (g_rebind >= 0 && event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) { window_kb_bind(g_rebind, event->key.key); g_rebind = -1; return; }   /* (Escape and F10 close the menu first: window.c) */
+	if(event->type==SDL_EVENT_GAMEPAD_REMOVED)g_pad_rebind=-1;
 	if (g_pad_rebind >= 0) {   /* (U11) the pad capture: the next pad button becomes the binding and reaches nothing;
 	                            * a nameless button (a paddle, Misc) is refused and keeps the capture; a trigger pulled
 	                            * past ~37% is a button too, and Guide (PAD-MAP); Escape or B cancels (a gamepad press
@@ -353,7 +387,7 @@ static struct { bool loaded; float fov, view, scen, chr, tcs, gyro_sens, vol; in
 static void prefs_load(void) {
 	if (P.loaded) return;
 	char b[16];
-	P.fov = (float)settings_float("fov", 1.0); P.fr = settings_int("frame_rate", 30);
+	P.fov = (float)settings_float("fov", 1.0); P.fr = display_frame_rate();
 	P.view = (float)settings_float("view_distance", 1.0);
 	P.scen = (float)settings_float("scenery_detail", 1.0);
 	P.chr = (float)settings_float("character_detail", 1.0);
@@ -833,7 +867,7 @@ static void page_help(void) {
 			si.win_w = (int)w; si.win_h = (int)h;
 			si.render_scale = settings_int("render_scale", 1);
 			si.present_mode = window_present_mode();
-			si.frame_rate = settings_int("frame_rate", 30);
+			si.frame_rate = display_frame_rate();
 			cwd[0] = 0; if (char *d = SDL_GetCurrentDirectory()) { snprintf(cwd, sizeof cwd, "%s", d); SDL_free(d); }
 			si.log_dir = cwd;
 			si.home = getenv("USERPROFILE"); if (!si.home || !*si.home) si.home = getenv("HOME");   /* cmd_report's ~ rule */
@@ -884,7 +918,17 @@ static const char *const g_tab_blurb_ids[TAB_N] = {"blurb.display", "blurb.perfo
 static int g_select_tab = -1;   /* the bar asked for this page (open_page): selected on the menu's next frame, then -1 */
 static int g_section = TAB_DISPLAY;
 static void open_page(int tab) { g_select_tab = tab; overlay_open(); }
+#ifndef __ANDROID__
+#include "jail_menu.h"
+#include "jail_system_ui.h"
+#include "jail_create_ui.h"
+#include "jail_slots_ui.h"
+#include "jail_frame_art.h"
+#endif
 static void build_ui(void) {
+#ifndef __ANDROID__
+	if (jail_menu::active) { jail_menu::draw(); return; }
+#endif
 	ImGuiIO &io = ImGui::GetIO();
 	const float em = ImGui::GetFontSize();
 	if (g_select_tab >= 0) { g_section = g_select_tab; g_select_tab = -1; }
@@ -1379,6 +1423,7 @@ static void build_perf_full(ImDrawList *dl) {
 }
 /* (UI-01n) the on-screen buttons (touch_controls.h, the layout window.c presses by): translucent, a held one lit; the
  * face buttons as the Vita's shapes, the D-pad's arms lit by direction, a stick's knob under its finger */
+extern "C" void window_osb_layout(OsbLayout *, float, float, float);
 extern "C" int window_osb_state(float *size, unsigned *held, unsigned *bits, float knob[4]);
 static bool g_force_osb;   /* RECOMP_OVERLAY_DUMP_UI=osb: shown, nothing held */
 static void build_osb(ImDrawList *dl) {
@@ -1387,16 +1432,24 @@ static void build_osb(ImDrawList *dl) {
 	if (g_force_osb) { shown = true; held = bits = 0; size = (float)settings_float("osb_size", 1.0); }
 	if (!shown || g_intro) return;
 	const ImVec2 ds = ImGui::GetIO().DisplaySize;
-	OsbLayout L; osb_layout(&L, ds.x, ds.y, size);
+	OsbLayout L; window_osb_layout(&L, ds.x, ds.y, size);
 	const float u = L.unit, lw = u * 0.045f > 1.5f ? u * 0.045f : 1.5f;
-	const ImU32 fill = IM_COL32(16, 18, 24, 96), lit = IM_COL32(255, 255, 255, 120), edge = IM_COL32(255, 255, 255, 150), ink = IM_COL32(255, 255, 255, 215);
+	#ifdef __ANDROID__
+    const ImU32 fill = IM_COL32(13,15,24,202), lit = IM_COL32(216,18,59,245),
+        edge = IM_COL32(236,238,247,218), ink = IM_COL32(255,255,255,255);
+    const ImU32 stick_shadow = IM_COL32(0,0,0,120), stick_panel = IM_COL32(16,18,29,217),
+        stick_ring = IM_COL32(250,248,255,225), stick_inner = IM_COL32(246,51,89,222),
+        stick_knob = IM_COL32(215,20,61,248), stick_knob_lit = IM_COL32(252,59,90,255);
+#else
+    const ImU32 fill = IM_COL32(16, 18, 24, 96), lit = IM_COL32(255, 255, 255, 120), edge = IM_COL32(255, 255, 255, 150), ink = IM_COL32(255, 255, 255, 215);
 	/* The sticks get their own restrained Tokyo Ghoul palette.  Keep every stroke
 	 * inside the hit rectangle: on a phone the old full-radius ring and knob
 	 * could visibly bleed outside the side columns. */
 	const ImU32 stick_shadow = IM_COL32(0, 0, 0, 78), stick_panel = IM_COL32(22, 12, 18, 132),
 		stick_ring = IM_COL32(153, 31, 53, 170), stick_inner = IM_COL32(255, 73, 91, 105),
 		stick_knob = IM_COL32(184, 35, 58, 190), stick_knob_lit = IM_COL32(255, 103, 116, 225);
-	ImFont *font = ImGui::GetFont(); const float fs = u * 0.38f;
+	#endif
+    ImFont *font = ImGui::GetFont(); const float fs = u * 0.38f;
 	auto label = [&](const OsbCtrl &c) {
 		const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, c.label);
 		dl->AddText(font, fs, ImVec2(c.x + (c.w - ts.x) * 0.5f, c.y + (c.h - ts.y) * 0.5f), ink, c.label);
@@ -1409,8 +1462,14 @@ static void build_osb(ImDrawList *dl) {
 			const struct { float x0, y0, x1, y1; unsigned bit; } arm[4] = {
 				{mid.x - a, c.y, mid.x + a, mid.y - a, OSB_BIT_UP}, {mid.x - a, mid.y + a, mid.x + a, c.y + c.h, OSB_BIT_DOWN},
 				{c.x, mid.y - a, mid.x - a, mid.y + a, OSB_BIT_LEFT}, {mid.x + a, mid.y - a, c.x + c.w, mid.y + a, OSB_BIT_RIGHT}};
-			dl->AddRectFilled(ImVec2(mid.x - a, mid.y - a), ImVec2(mid.x + a, mid.y + a), fill);
-			for (const auto &r : arm) {
+			#ifndef __ANDROID__
+            dl->AddRectFilled(ImVec2(mid.x - a, mid.y - a), ImVec2(mid.x + a, mid.y + a), fill);
+#endif
+			for (auto r : arm) {
+#ifdef __ANDROID__
+                const float gap = .085f*u;
+                r.x0+=gap; r.x1-=gap; r.y0+=gap; r.y1-=gap;
+#endif
 				dl->AddRectFilled(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y1), (bits & r.bit) ? lit : fill, u * 0.12f);
 				dl->AddRect(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y1), edge, u * 0.12f, 0, lw);
 				const ImVec2 cm((r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f); const float s = u * 0.16f;   /* the arrow */
@@ -1424,12 +1483,24 @@ static void build_osb(ImDrawList *dl) {
 			const float outer = c.w * 0.5f - lw * 0.5f;
 			const float panel_r = outer - u * 0.08f;
 			const float ring_r = panel_r - u * 0.13f;
-			const float knob_r = u * 0.47f;
+			#ifdef __ANDROID__
+            const float knob_r = u * .58f;
+#else
+            const float knob_r = u * 0.47f;
+#endif
 			dl->AddCircleFilled(ImVec2(mid.x, mid.y + u * 0.06f), panel_r + u * 0.04f, stick_shadow, 48);
 			dl->AddCircleFilled(mid, panel_r, stick_panel, 48);
 			dl->AddCircle(mid, panel_r, stick_ring, 48, lw);
 			dl->AddCircle(mid, ring_r, stick_inner, 48, lw * 0.65f);
-			/* Four tiny axis marks make the resting position clear without adding
+			#ifdef __ANDROID__
+            for (int axis=0; axis<4; ++axis) {
+                const float angle = axis*1.57079633f;
+                const float dx = std::cos(angle), dy = std::sin(angle);
+                dl->AddLine(ImVec2(mid.x+dx*(ring_r-.17f*u),mid.y+dy*(ring_r-.17f*u)),
+                    ImVec2(mid.x+dx*ring_r,mid.y+dy*ring_r),ink,lw);
+            }
+#endif
+            /* Four tiny axis marks make the resting position clear without adding
 			 * another opaque black shape over the game. */
 			const float mark = u * 0.10f;
 			dl->AddLine(ImVec2(mid.x - mark, mid.y), ImVec2(mid.x + mark, mid.y), stick_inner, lw * 0.7f);
@@ -1573,6 +1644,9 @@ void overlay_input_lost(void) {
 }
 int overlay_dialog_active(void) {
 	if (!g_ctx || !g_has_window) return 0;
+#ifndef __ANDROID__
+	if (jail_create_state() != JC_IDLE) return 1;
+#endif
 	SaveDlgView v; const int k = savedlg_view(&v); savedlg_release();
 	if (k == SAVEDLG_LIST || k == SAVEDLG_YESNO) return 1;
 	char t[8], x[8]; uint32_t m; int s; return imedlg_view(t, sizeof t, x, sizeof x, &m, &s);   /* (HLE-LIB-05: the IME card) */
@@ -1583,6 +1657,12 @@ static void build_closed(void) {
 	const float w = io.DisplaySize.x, hgt = io.DisplaySize.y, dt = io.DeltaTime;
 	const double t = ImGui::GetTime();
 	g_bar_h = 0;
+#ifndef __ANDROID__
+	if (jail_menu::create_dialog(w,hgt)) return;
+    if (g_has_window && jail_menu::system_dialog(w,hgt)) return;
+    if (g_has_window && jail_menu::slot_menu(w,hgt)) return;
+    if (g_has_window && jail_menu::active) jail_menu::frame_art(w,hgt);
+#endif
 	const bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 	if (g_dismiss_req) {   /* Escape: the menus close, the bar leaves, and the pointer sitting in the top zone doesn't bring it straight back */
 		g_dismiss_req = false;
@@ -1593,7 +1673,11 @@ static void build_closed(void) {
 		pad_hint_maybe(t);   /* (HINT-01) */
 		if (!g_toast_checked) {   /* the hint, once per game, on this overlay's first windowed frame */
 			g_toast_checked = true;
-			const bool android_no_intro = std::getenv("RECOMP_ANDROID_NO_INTRO") != nullptr;
+			const bool android_no_intro =
+#ifndef __ANDROID__
+				jail_menu::active ||
+#endif
+				std::getenv("RECOMP_ANDROID_NO_INTRO") != nullptr;
 			if (!android_no_intro && !settings_has("touch_intro_shown")) {   /* the player's first game: the touch card first (it says where the menu is too) */
 				g_intro = true; g_paused = true; apply_pause();   /* (HINT-01: the start hint still comes once, at the next start -- it was marked shown here, and never came) */
 			} else if (!android_no_intro && toasts_enabled() && !settings_has("menu_hint_shown")) { g_toast_until = t + TOAST_S; menu_hint_toast(); settings_set_int("menu_hint_shown", 1); save_settings(); }
@@ -1632,7 +1716,10 @@ static void build_closed(void) {
 		else if (ps == 2 && total > 0) build_prep_corner(w, hgt, done, total);
 		else if (ps == 3 && !std::getenv("RECOMP_ANDROID_NO_SHADER_TOAST")) overlay_toast_titled("Shaders ready", "Built for this computer: no more pauses to build them.", 4.0);
 	}
-	if (g_bar_vis > 0) build_bar(w);
+	#ifndef __ANDROID__
+    if(g_has_window && !popup_open && !g_paused && !overlay_dialog_active()) jail_menu::card_hover(io);
+#endif
+    if (g_bar_vis > 0) build_bar(w);
 	if (g_tab_a > 0) build_tab(w, t);
 	if (g_intro) build_intro();   /* (the touch card in place of the pause banner; the markers drawn over it) */
 	build_marks();
@@ -1678,7 +1765,13 @@ static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
 	}
 	ImGui::NewFrame();
 	g_mouse_captured = io.WantCaptureMouse;   /* (computed by NewFrame from where the pointer was: the bar, a menu, the tab) */
+#ifndef __ANDROID__
+    jail_menu::manual_cmd=cmd;
+#endif
 	build();
+#ifndef __ANDROID__
+    jail_menu::manual_cmd=nullptr;
+#endif
 	ImGui::Render();
 	ImDrawData *dd = ImGui::GetDrawData();
 	if (g_skip_draw || dd->DisplaySize.x <= 0 || dd->DisplaySize.y <= 0 || dd->TotalVtxCount == 0) return;
@@ -2069,6 +2162,21 @@ void overlay_render_forced(SDL_GPUDevice *device, SDL_GPUTexture *target, uint32
 	if (!ui || !*ui || !strncmp(ui, "menu", 4)) {
 		/* "menu:<tab>" opens the full menu on that page (the tab bar applies a selection on its next layout) */
 		if (ui && ui[4] == ':') for (int i = 0; i < TAB_N; i++) if (!strcmp(ui + 5, g_tab_names[i])) g_select_tab = i;
+#ifndef __ANDROID__
+        if(jail_menu::active && ui && !strncmp(ui,"menu:Manual-",12)){
+            char code[3]={};int number;
+            if(std::sscanf(ui+12,"%2s-%d",code,&number)==2){
+                for(int i=0;i<3;i++)if(!strcmp(code,jail_menu::manual::editions[i])){
+                    jail_menu::manual::show();
+                    jail_menu::manual::lang=i;
+                    jail_menu::manual::go(number);
+                }
+            }
+        }else jail_menu::manual::close();
+        if(jail_menu::active && ui && !strncmp(ui,"menu:",5))
+            for(int i=0;i<jail_menu::page_count;i++)
+                if(!strcmp(ui+5,jail_menu::pages[i].id))jail_menu::select_page(i);
+#endif
 		/* three frames, the last one drawn: a window ImGui has never seen before (every window here, this
 		 * context's first and only frame otherwise) renders nothing on its own first Begin/End -- auto-fit
 		 * sizing and the font atlas's GPU texture both need one full frame to settle before anything is

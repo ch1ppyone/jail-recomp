@@ -12,6 +12,12 @@ import android.os.Bundle;
 import android.os.StatFs;
 import android.provider.OpenableColumns;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.view.Gravity;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -36,7 +42,9 @@ import java.util.concurrent.Executors;
  * saves) and share the runtime log for support.
  */
 public class MainActivity extends Activity {
-    private static final int PICK = 100;
+    private static final int PICK = 100, PICK_HD = 101;
+    private HybridHd hd;
+    private boolean hdPage;
     /* Runtime modules and generated game image are shipped with the APK. */
     private static final String[] BUNDLED_MODULES = {
             "libc.img", "libgxm_es4.img", "libgpu_es4.img", "libfios2.img",
@@ -51,15 +59,16 @@ public class MainActivity extends Activity {
     private final ExecutorService copyExecutor = Executors.newSingleThreadExecutor();
     private TextView status;
     private int picking;
-    private boolean reinstall;
+    private boolean reinstall, controls;
     private boolean busy;
 
-    private static GradientDrawable buttonBackground(int fill, int stroke) {
-        GradientDrawable d = new GradientDrawable(); d.setColor(fill); d.setStroke(1, stroke); d.setCornerRadius(4); return d;
+    private GradientDrawable buttonBackground(int fill, int stroke) {
+        GradientDrawable d = new GradientDrawable(); d.setColor(fill); d.setStroke(1, stroke); d.setCornerRadius(dp(10)); return d;
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        hd = new HybridHd(this);
         try {
             Assets.installBundledModules(this);
             Assets.installBundledGameImage(this);
@@ -68,15 +77,8 @@ public class MainActivity extends Activity {
             status.setText("Included runtime files could not be installed: " + e.getMessage());
             return;
         }
-        Intent start = getIntent();
-        /* adb uses a boolean extra; a static app shortcut stores the value as a string. */
-        boolean serviceRequested = start != null && (start.getBooleanExtra("install", false)
-                || "true".equals(start.getStringExtra("install")));
         if (Assets.valid(this)) {
             showService();
-            /* The launcher stays in the back stack; quitting the game returns
-               here. The "Game data" app shortcut opens this screen directly. */
-            if (state == null && !serviceRequested) launchGame();
         } else {
             showPicker(false);
             if (Assets.canAutoInstall(this)) startAutoInstall();
@@ -87,74 +89,224 @@ public class MainActivity extends Activity {
         super.onResume();
         /* Returning from the game (or from the background) refreshes the free
            space figure and the service state. */
-        if (!busy && status != null && Assets.valid(this)) showService();
+        if (!busy && !hdPage && !controls && !reinstall && status != null && Assets.valid(this)) showService();
     }
 
-    private LinearLayout base(String titleText) {
-        getWindow().setStatusBarColor(Color.rgb(5, 5, 6));
-        getWindow().setNavigationBarColor(Color.rgb(5, 5, 6));
+    @Override public void onBackPressed() {
+        if (busy) return;
+        if (controls || reinstall || hdPage) showService();
+        else super.onBackPressed();
+    }
+
+    private static final String PREFS = "touch";
+    private static final String[] MODES = {"on", "auto", "off"};
+    private static final int[] SIZES = {85, 100, 110};
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private TextView text(LinearLayout parent, String copy, int size, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(copy);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        view.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
+        parent.addView(view);
+        return view;
+    }
+
+    private LinearLayout base(String title) {
+        LinearLayout row = new LinearLayout(this);
+        row.setBackgroundColor(0xff0c0d13);
+        row.setFitsSystemWindows(true);
+        FrameLayout hero = new FrameLayout(this);
+        row.addView(hero, new LinearLayout.LayoutParams(0, -1, 0.41f));
+        hero.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff121626,0xff351121,0xff980e30}));
+        ImageView art = new ImageView(this);
+        art.setImageResource(R.drawable.jail_hero);
+        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        hero.addView(art, new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        brand.setGravity(Gravity.BOTTOM);
+        brand.setPadding(dp(26),0,dp(8),dp(26));
+        brand.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x00000000,0x00000000,0x06080a10,0xdf080910,0xff080910}));
+        text(brand,"TOKYO GHOUL",14,Color.WHITE,true).setLetterSpacing(.18f);
+        TextView logo = text(brand,"JAIL",60,Color.WHITE,true);
+        logo.setIncludeFontPadding(false);
+        logo.setTypeface(Typeface.create("sans-serif-black",Typeface.NORMAL));
+        text(brand,"RECOMPILED",12,0xffff395e,true).setLetterSpacing(.3f);
+        hero.addView(brand,new FrameLayout.LayoutParams(-1,-1));
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(5, 5, 6));
+        scroll.setFillViewport(true);
+        row.addView(scroll,new LinearLayout.LayoutParams(0,-1,.59f));
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (24 * getResources().getDisplayMetrics().density);
-        root.setPadding(pad, pad, pad, pad);
-        TextView title = new TextView(this);
-        title.setText(titleText);
-        title.setTextColor(Color.rgb(242, 236, 226)); title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setTextSize(24); title.setPadding(0, 0, 0, pad / 2); root.addView(title);
-        scroll.addView(root); setContentView(scroll);
+        root.setGravity(Gravity.CENTER_VERTICAL);
+        root.setPadding(dp(26),dp(16),dp(26),dp(16));
+        text(root,title,23,Color.WHITE,true).setPadding(0,0,0,dp(5));
+        scroll.addView(root);
+        setContentView(row);
         return root;
     }
 
-    private TextView hint(LinearLayout root, String text) {
-        TextView v = new TextView(this);
-        v.setText(text);
-        v.setTextColor(Color.rgb(160, 150, 140)); v.setTextSize(16);
-        root.addView(v);
-        return v;
+    private TextView hint(LinearLayout root, String copy) {
+        return text(root,copy,14,0xffb7bac8,false);
     }
 
-    private Button primary(LinearLayout root, String text) {
-        Button b = new Button(this); b.setText(text);
-        b.setTextColor(Color.WHITE); b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        b.setBackground(buttonBackground(Color.rgb(145, 0, 25), Color.rgb(220, 15, 45)));
-        root.addView(b);
+    private void style(Button b, boolean active) {
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(active ? Color.WHITE : 0xffe6e7ef);
+        b.setPadding(dp(9),dp(7),dp(9),dp(7));
+        b.setMinHeight(dp(48));
+        b.setMinimumHeight(dp(48));
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x44ffffff),
+                buttonBackground(active ? 0xffd81640 : 0xff1a1c26, active ? 0xfff13259 : 0xff383a48),null));
+    }
+
+    private Button action(LinearLayout root, String title, boolean active) {
+        Button b = new Button(this);
+        b.setText(title);
+        style(b,active);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,-2);
+        lp.topMargin = dp(10);
+        if (root.getOrientation()==LinearLayout.HORIZONTAL) {
+            lp.width=0; lp.weight=1;
+            if (root.getChildCount()>0) lp.leftMargin=dp(8);
+        }
+        root.addView(b,lp);
         return b;
     }
 
-    private Button secondary(LinearLayout root, String text) {
-        Button b = new Button(this); b.setText(text);
-        b.setTextColor(Color.rgb(225, 218, 208)); b.setAllCaps(false);
-        b.setBackground(buttonBackground(Color.rgb(20, 17, 20), Color.rgb(65, 30, 38)));
-        root.addView(b);
-        return b;
+    private Button primary(LinearLayout root,String label) { return action(root,label,true); }
+    private Button secondary(LinearLayout root,String label) { return action(root,label,false); }
+
+    private LinearLayout line(LinearLayout root) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(row,new LinearLayout.LayoutParams(-1,-2));
+        return row;
+    }
+
+    private void options(LinearLayout root,String key,String title,String[] names,int fallback) {
+        SharedPreferences prefs=getSharedPreferences(PREFS,MODE_PRIVATE);
+        text(root,title,13,0xffc7c9d5,true).setPadding(0,dp(15),0,0);
+        LinearLayout row=line(root);
+        for(int i=0;i<names.length;i++) {
+            final int choice=i;
+            Button b=action(row,names[i],prefs.getInt(key,fallback)==i);
+            b.setSelected(prefs.getInt(key,fallback)==i);
+            b.setOnClickListener(v -> {
+                prefs.edit().putInt(key,choice).apply();
+                for(int j=0;j<row.getChildCount();j++) {
+                    Button item=(Button)row.getChildAt(j);
+                    style(item,j==choice);
+                    item.setSelected(j==choice);
+                }
+            });
+        }
+    }
+
+    private void showControls() {
+        controls=true;
+        LinearLayout root=base("Touch controls");
+        hint(root,"A gamepad hides touch controls and side panels. Disconnect to restore your layout.");
+        options(root,"mode","Visibility",new String[]{"Auto","On tap","Off"},0);
+        options(root,"size","Button and stick size",new String[]{"85%","100%","110%"},1);
+        options(root,"layout","Position",new String[]{"Over game","Side panels"},0);
+        primary(root,"Done").setOnClickListener(v -> showService());
+    }
+
+    private void showHd(String message) {
+        hdPage=true;
+        LinearLayout root=base("Hybrid HD   /   4×");
+        if (hd.installed()) {
+            hint(root, "2,396 textures   /   Changes apply on the next launch.");
+            LinearLayout choices=line(root);
+            action(choices,"Original",!hd.enabled()).setOnClickListener(v -> { hd.enable(false); showHd(""); });
+            action(choices,"Hybrid HD",hd.enabled()).setOnClickListener(v -> { hd.enable(true); showHd(""); });
+            secondary(root,"Remove HD pack").setOnClickListener(v ->
+                new android.app.AlertDialog.Builder(this).setTitle("Remove Hybrid HD?")
+                    .setMessage("The game and your saves will stay on this device.")
+                    .setNegativeButton("Cancel",null)
+                    .setPositiveButton("Remove",(d,which) -> runHd(null,true)).show());
+        } else {
+            hint(root, "654 MB   /   Allow 1.5 GB free during setup.\nUse the same ZIP as the desktop launcher.");
+            LinearLayout choices=line(root);
+            primary(choices,"Download").setOnClickListener(v -> runHd(null,false));
+            secondary(choices,"Import ZIP").setOnClickListener(v -> {
+                Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/zip","application/x-zip-compressed","application/octet-stream"});
+                startActivityForResult(intent,PICK_HD);
+            });
+        }
+        secondary(root,"Done").setOnClickListener(v -> showService());
+        status=hint(root,message);
+    }
+
+    private void runHd(Uri uri, boolean remove) {
+        if (busy) return;
+        busy=true;
+        hd.cancelled=false;
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        LinearLayout root=base("Hybrid HD   /   4×");
+        status=hint(root,remove ? "Removing textures…" : uri==null ? "Connecting to GitHub…" : "Reading ZIP…");
+        android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setProgressTintList(ColorStateList.valueOf(0xffed2148));
+        bar.setIndeterminate(remove);
+        root.addView(bar,new LinearLayout.LayoutParams(-1,dp(36)));
+        if (!remove) secondary(root,"Cancel").setOnClickListener(v -> {
+            hd.cancelled=true;
+            v.setEnabled(false);
+            status.setText("Cancelling…");
+        });
+        copyExecutor.execute(() -> {
+            String result;
+            try {
+                if (remove) hd.remove();
+                else hd.install(uri,(percent,label) -> runOnUiThread(() -> {
+                    if (!hd.cancelled) { bar.setProgress(percent); status.setText(label); }
+                }));
+                result=remove ? "HD pack removed." : "Hybrid HD installed and enabled.";
+            } catch (Exception e) {
+                result=hd.cancelled ? "Cancelled." : "HD setup failed. " + e.getMessage();
+            }
+            String message=result;
+            runOnUiThread(() -> {
+                busy=false;
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (!isDestroyed()) showHd(message);
+            });
+        });
     }
 
     private void showService() {
-        busy = false;
+        hdPage=false;
+        busy=false; reinstall=false; controls=false;
         buttons.clear(); labels.clear(); pending.clear();
-        LinearLayout root = base("TOKYO GHOUL: JAIL\nGAME DATA");
-        hint(root, "Game data is installed. Reinstalling keeps your saves and settings.");
-        TextView info = new TextView(this);
-        info.setText("Free space: " + Assets.gb(Assets.freeSpace(this)));
-        info.setTextColor(Color.rgb(160, 150, 140)); info.setTextSize(14);
-        info.setPadding(0, 0, 0, (int) (12 * getResources().getDisplayMetrics().density));
-        root.addView(info);
-        primary(root, "LAUNCH GAME").setOnClickListener(v -> launchGame());
-        secondary(root, "REINSTALL GAME DATA").setOnClickListener(v -> showPicker(true));
-        secondary(root, "SHARE LOG").setOnClickListener(v -> shareLog());
-        status = new TextView(this);
-        status.setTextColor(Color.rgb(210, 190, 170)); status.setTextSize(14);
-        status.setPadding(0, (int) (12 * getResources().getDisplayMetrics().density), 0, 0);
-        root.addView(status);
+        LinearLayout root=base("Ready to play");
+        hint(root,"Game data installed   /   " + Assets.gb(Assets.freeSpace(this)) + " free");
+        primary(root,"Play").setOnClickListener(v -> launchGame());
+        LinearLayout settings=line(root);
+        secondary(settings,"Touch controls").setOnClickListener(v -> showControls());
+        secondary(settings,hd.enabled() ? "Hybrid HD   ·   On" : "Hybrid HD").setOnClickListener(v -> showHd(""));
+        LinearLayout tools=line(root);
+        secondary(tools,"Game data").setOnClickListener(v -> showPicker(true));
+        secondary(tools,"Share log").setOnClickListener(v -> shareLog());
+        status=hint(root,"");
     }
 
     private void showPicker(boolean fromService) {
         busy = false;
         reinstall = fromService;
         buttons.clear(); labels.clear(); pending.clear();
-        LinearLayout root = base(fromService ? "TOKYO GHOUL: JAIL\nGAME DATA" : "TOKYO GHOUL: JAIL\nFIRST LAUNCH");
+        LinearLayout root = base(fromService ? "Game data" : "Set up your game");
         hint(root, fromService
                 ? "Select the game package again. The firmware and licence are already installed; your saves stay untouched."
                 : "Select your original Vita PKG, firmware dump and matching work.bin.\nThe installer decrypts and prepares the game before launching it.");
@@ -172,10 +324,8 @@ public class MainActivity extends Activity {
     }
 
     private void addFile(LinearLayout root, String key, String label) {
-        Button button = new Button(this);
-        button.setTextColor(Color.rgb(225, 218, 208)); button.setAllCaps(false);
-        button.setBackground(buttonBackground(Color.rgb(20, 17, 20), Color.rgb(65, 30, 38)));
-        button.setOnClickListener(v -> choose(key)); root.addView(button);
+        Button button = secondary(root,label);
+        button.setOnClickListener(v -> choose(key));
         buttons.put(key, button); labels.put(key, label);
     }
 
@@ -190,6 +340,12 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_HD) {
+            if (result == RESULT_OK && data != null && data.getData() != null) runHd(data.getData(),false);
+            else showHd("");
+            return;
+        }
+        if (request != PICK) return;
         if (result != RESULT_OK || data == null || data.getData() == null || picking < 0) return;
         String key = KEYS[picking];
         Uri uri = data.getData();
@@ -256,6 +412,7 @@ public class MainActivity extends Activity {
     }
 
     private void launchGame() {
+        reinstall=false;
         startActivity(new Intent(this, GameActivity.class));
         /* No finish(): Back from the game returns to this service screen. */
     }
@@ -304,10 +461,15 @@ public class MainActivity extends Activity {
         ArrayList<String> args = new ArrayList<>(); String base = activity.getFilesDir().getAbsolutePath();
         args.add("--base-dir"); args.add(base); args.add("--lang"); args.add("en_us");
         args.add("--log"); args.add("1");
-        // Let SDL open physical Bluetooth/USB controllers. Touch controls remain available
-        // until a controller actually sends input.
+        // Let SDL open physical Bluetooth/USB controllers. The runtime restores the touch layout on disconnect.
         args.add("--gamepad");
-        args.add("--env"); args.add("RECOMP_ANDROID_NO_INTRO=1");
+        SharedPreferences prefs=activity.getSharedPreferences(PREFS,MODE_PRIVATE);
+        HybridHd textures=new HybridHd(activity);
+        args.add("--env");
+        args.add("RECOMP_ANDROID_NO_INTRO=1,RECOMP_OSB="+MODES[prefs.getInt("mode",0)]
+                +",JAIL_TOUCH_PERCENT="+SIZES[prefs.getInt("size",1)]
+                +",JAIL_TOUCH_PANELS="+prefs.getInt("layout",0)
+                +",RECOMP_TEXTURE_PACK="+(textures.enabled() ? textures.pack.getAbsolutePath() : ""));
         return args.toArray(new String[0]);
     }
 

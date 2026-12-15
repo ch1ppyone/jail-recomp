@@ -35,8 +35,12 @@
 #include "guestwatch.h"
 #include "metrics.h"
 #include "settings.h"
+#include "jail_display.h"
 #include "ssao.h"
 #include "texpack.h"
+#ifdef RECOMP_JAIL_TEXT
+#include "jail_text.h"
+#endif
 #ifdef RECOMP_MTL_ARCHIVE
 #include "mtl_archive.h"   /* this machine's archive of Metal's compiles (macOS) */
 #endif
@@ -424,6 +428,22 @@ static SDL_GPUTextureFormat depth_format(void) {
 		    ? SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT : SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
 	}
 	return f;
+}
+/* Attachment and pipeline sample counts must agree for the entire session,
+ * including recipe builds. Keep the resolved image available for sampling. */
+static SDL_GPUSampleCount jail_samples(void) {
+    static int cached = -1;
+    int n = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+    if (n < 0) {
+        int want = jail_display() ? settings_int("jail_msaa",1) : 1;
+        n = want == 4 ? SDL_GPU_SAMPLECOUNT_4 : want == 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+        while (n > SDL_GPU_SAMPLECOUNT_1 &&
+              (!SDL_GPUTextureSupportsSampleCount(gpu(), SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, n) ||
+               !SDL_GPUTextureSupportsSampleCount(gpu(), depth_format(), n))) --n;
+        if (want>1) fprintf(stderr,"JAIL MSAA requested %d, active %dx\n",want,1<<n);
+        __atomic_store_n(&cached,n,__ATOMIC_RELEASE);
+    }
+    return (SDL_GPUSampleCount)n;
 }
 static uint32_t index_at(const GfxDraw *d, uint32_t i) { return d->index_format ? RD32(d->indices + 4 * i) : RD16(d->indices + 2 * i); }
 
@@ -1048,7 +1068,7 @@ static ShaderEntry *get_shader(uint32_t addr, const UsseProgram *prog, const Uss
 }
 
 /* ---------------------------------------------------------------- textures */
-typedef struct { uint32_t addr, format, width, height, palette; int layout; int stale, bc;   /* palette: a P4/P8 texture's (GfxTexture.palette): the same indices under another palette are another texture */
+typedef struct { uint32_t addr, format, width, height, palette; int layout, icon_version; int stale, bc;   /* palette: a P4/P8 texture's (GfxTexture.palette): the same indices under another palette are another texture */
  uint64_t used, checked_frame; SDL_GPUTexture *tex; SDL_GPUSampler *samp[4][2][3][3];
 	const void *view_src; uint64_t view_gen; int view_depth; SDL_GPUTextureFormat vfmt; int vfilt, vlinear;   /* a view (see target_view): built from this render target / depth entry at that generation; vfmt: its texture's format (RECOMP_GPU_VIEW_FAST's view_format), vfilt: linear-filtered; vlinear: of an sRGB target -- samples give decoded values, as the target itself does */
 	/* change detection (see get_texture): the guest bytes the decode reads, [addr, addr+span); a
@@ -1057,7 +1077,7 @@ typedef struct { uint32_t addr, format, width, height, palette; int layout; int 
 	 * watched (streak/calm count the frames towards and back out of that); full: the next check
 	 * re-hashes every page (and closes them again); nchk: re-checks in frame chk_frame */
 	uint32_t span, wclock, nph; uint64_t *ph; int hot, streak, calm, full, nchk; uint64_t big_frame, chk_frame;
-	uint64_t chash; int levels; uint64_t bytes; int rep;   /* rep: e->tex is a texture pack's replacement (texpack.c), not the game's bytes */
+	uint64_t chash; int levels; uint64_t bytes; int rep; uint32_t replacement_bytes;   /* rep: e->tex is a texture pack's replacement (texpack.c), not the game's bytes */
 	uint8_t sx, sy; } TexEntry;   /* sx, sy: a view's texels a guest pixel (its source's scale: target_scale) */   /* chash/levels: the uploaded bytes' hash over the whole span and its mip count (get_texture: a texture that moved) */   /* samp[min][mag][addrmode_u][addrmode_v]; layout: GfxTexture's (3 = cube: a 6-layer cube texture) */
 /* The texture table: up to MAXTEX entries and tex_budget() bytes of GPU textures (an estimate per entry, TexEntry.bytes), the
  * least recently used one replaced past either. It was a fixed 512 entries: a Killzone area that samples more than that a
@@ -1331,12 +1351,100 @@ static int tex_has_alpha(const GfxTexture *t) {
 	if (base == 0x85000000u) return bc1_has_alpha(d, nb);
 	if (base == 0x86000000u) { for (size_t b = 0; b < nb; b++) for (int k = 0; k < 8; k++) if (d[16 * b + k] != 0xff) return 1; return 0; }
 	if (base == 0x87000000u) { for (size_t b = 0; b < nb; b++) { const uint8_t *q = d + 16 * b; if (q[0] != 0xff || q[1] != 0xff) { if (q[0] != q[1] || (q[2] | q[3] | q[4] | q[5] | q[6] | q[7])) return 1; } } return 0; }
-	if ((base == 0x94000000u || base == 0x95000000u) && t->palette) { const uint8_t *pal = (const uint8_t *)G(t->palette); int n = base == 0x94000000u ? 16 : 256;
-		for (int i = 0; i < n; i++) if (pal[4 * i + 3] != 0xff) return 1; return 0; }
+	if ((base == 0x94000000u || base == 0x95000000u) && t->palette) {
+		/* Match apply_swizzle: 1RGB and the other opaque modes ignore palette alpha.
+		 * JAIL's title screen stores zero in this unused byte. */
+		unsigned sw = (t->format >> 12) & 7;
+		if (sw >= 4) return 0;
+		const uint8_t *pal = (const uint8_t *)G(t->palette) + (sw < 2 ? 3 : 0);
+		int n = base == 0x94000000u ? 16 : 256;
+		/* Unused entries in a linear P8 palette may be transparent. */
+		if (n == 256 && (t->u_mode >> 4) == 0) {
+			uint32_t stride = t->format & 0xfffu;
+			if (!stride) stride = (w + 7) & ~7u;
+			for (uint32_t y = 0; y < h; ++y) for (uint32_t x = 0; x < w; ++x)
+				if (pal[4 * d[y * stride + x]] != 0xff) return 1;
+			return 0;
+		}
+		for (int i = 0; i < n; i++) if (pal[4 * i] != 0xff) return 1;
+		return 0;
+	}
 	if (base == 0x0C000000u) { for (size_t i = 0; i < (size_t)w * h; i++) if (d[4 * i + 3] != 0xff) return 1; return 0; }
 	return base == 0x02000000u || base == 0x04000000u;   /* (4444 / 1555: not looked into) */
 }
+#include "jail_cache.h"
+static SDL_GPUTexture *upload_pixels(SDL_Surface *rgba,int srgb,uint32_t *bytes_out,int mips) {
+    SDL_GPUTexture *tex=0;
+    if (rgba) {
+		uint32_t w = (uint32_t)rgba->w, h = (uint32_t)rgba->h;
+		SDL_GPUTextureCreateInfo ci = { .type = SDL_GPU_TEXTURETYPE_2D, .format = srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER, .width = w, .height = h, .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1 };
+		/* Filter downscaled HD artwork before sampling. Limit to 4:1 so
+         * neighbouring sprite cells never share a coarse mip tail. */
+        if(mips && w>=8 && h>=8){
+            ci.num_levels=3;
+            ci.usage|=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        }
+        tex = SDL_CreateGPUTexture(gpu(), &ci);
+        if(!tex && ci.num_levels>1){
+            ci.num_levels=1;ci.usage=SDL_GPU_TEXTUREUSAGE_SAMPLER;
+            tex=SDL_CreateGPUTexture(gpu(),&ci);
+        }
+		SDL_GPUTransferBufferCreateInfo xci = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = 4 * w * h };
+		SDL_GPUTransferBuffer *xb = tex ? SDL_CreateGPUTransferBuffer(gpu(), &xci) : 0;
+		uint8_t *map = xb ? SDL_MapGPUTransferBuffer(gpu(), xb, false) : 0;
+		if (map) {
+			for (uint32_t y = 0; y < h; y++) memcpy(map + 4 * w * y, (uint8_t *)rgba->pixels + (size_t)rgba->pitch * y, 4 * w);
+			SDL_UnmapGPUTransferBuffer(gpu(), xb);
+			SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu()); SDL_GPUCopyPass *cp = cmd ? SDL_BeginGPUCopyPass(cmd) : 0;
+			if (cp) { SDL_GPUTextureTransferInfo src = { .transfer_buffer = xb, .pixels_per_row = w, .rows_per_layer = h }; SDL_GPUTextureRegion dst = { .texture = tex, .w = w, .h = h, .d = 1 };
+				SDL_UploadToGPUTexture(cp, &src, &dst, false); SDL_EndGPUCopyPass(cp);
+                if(ci.num_levels>1)SDL_GenerateMipmapsForGPUTexture(cmd,tex);
+                gpu_submit(cmd); }
+			else { if (cmd) gpu_submit(cmd); SDL_ReleaseGPUTexture(gpu(), tex); tex = 0; }
+			if (bytes_out) *bytes_out = 4*w*h + (ci.num_levels>1?4*((w/2)*(h/2)+(w/4)*(h/4)):0);
+		} else if (tex) { SDL_ReleaseGPUTexture(gpu(), tex); tex = 0; }
+		if (xb) SDL_ReleaseGPUTransferBuffer(gpu(), xb);
+    }
+    return tex;
+}
+static SDL_GPUTexture *upload_rgba(SDL_Surface *rgba,int srgb,uint32_t *bytes_out,int mips){
+    SDL_GPUTexture *tex=upload_pixels(rgba,srgb,bytes_out,mips);
+    if(rgba)SDL_DestroySurface(rgba);
+    return tex;
+}
+static SDL_GPUTexture *upload_replacement_surface(const char *path, SDL_Surface *rgba,
+        int srgb, int need_alpha, uint32_t *bytes_out, int filter_art, int cache) {
+    if (!rgba) return NULL;
+    if (need_alpha) {
+        int any = 0;
+        for (int y = 0; y < rgba->h && !any; ++y) {
+            const uint8_t *row = (const uint8_t *)rgba->pixels + (size_t)rgba->pitch * y;
+            for (int x = 0; x < rgba->w; ++x)
+                if (row[4*x+3] != 0xff) { any = 1; break; }
+        }
+        if (!any) { SDL_DestroySurface(rgba); return (SDL_GPUTexture *)-1; }
+    }
+    SDL_GPUTexture *tex = upload_pixels(rgba,srgb,bytes_out,filter_art);
+    if (!(cache && tex && image_keep(path,rgba,need_alpha))) SDL_DestroySurface(rgba);
+    return tex;
+}
 static SDL_GPUTexture *texpack_upload(const char *path, int srgb, int need_alpha, uint32_t *bytes_out) {
+    int is_jail=jail_display();
+    int cache=is_jail && !getenv("JAIL_NO_IMAGE_CACHE");
+    int filter_art=is_jail && (strstr(path,"/background/") || strstr(path,"/scene/") || strstr(path,"/effect/"));
+    JailImage *hit=cache?image_find(path,need_alpha):NULL;
+    if(hit)return upload_pixels(hit->surface,srgb,bytes_out,filter_art);
+#ifdef __ANDROID__
+    const char *suffix = strrchr(path, '.');
+    if (suffix && !strcasecmp(suffix, ".webp")) {
+        extern SDL_Surface *jail_android_webp(const char *);
+        SDL_Surface *rgba = jail_android_webp(path);
+        if (!rgba) return NULL;
+        SDL_GPUTexture *tex = upload_replacement_surface(path, rgba, srgb, need_alpha,
+                                                        bytes_out, filter_art, cache);
+        return tex;
+    }
+#endif
 	FILE *f = fopen(path, "rb"); if (!f) return 0;
 	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
 	uint8_t *buf = n > 0 ? malloc((size_t)n) : 0;
@@ -1392,29 +1500,7 @@ static SDL_GPUTexture *texpack_upload(const char *path, int srgb, int need_alpha
 		SDL_Surface *sf = io ? SDL_LoadPNG_IO(io, true) : 0;
 		SDL_Surface *rgba = sf ? SDL_ConvertSurface(sf, SDL_PIXELFORMAT_ABGR8888) : 0;
 		if (sf) SDL_DestroySurface(sf);
-		if (rgba && need_alpha) {   /* (opaque: refused, see tex_has_alpha) */
-			int any = 0; for (int y = 0; y < rgba->h && !any; y++) { const uint8_t *row = (const uint8_t *)rgba->pixels + (size_t)rgba->pitch * y; for (int x = 0; x < rgba->w; x++) if (row[4 * x + 3] != 0xff) { any = 1; break; } }
-			if (!any) { SDL_DestroySurface(rgba); free(buf); return (SDL_GPUTexture *)-1; }
-		}
-		if (rgba) {
-			uint32_t w = (uint32_t)rgba->w, h = (uint32_t)rgba->h;
-			SDL_GPUTextureCreateInfo ci = { .type = SDL_GPU_TEXTURETYPE_2D, .format = srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER, .width = w, .height = h, .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1 };
-			tex = SDL_CreateGPUTexture(gpu(), &ci);
-			SDL_GPUTransferBufferCreateInfo xci = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = 4 * w * h };
-			SDL_GPUTransferBuffer *xb = tex ? SDL_CreateGPUTransferBuffer(gpu(), &xci) : 0;
-			uint8_t *map = xb ? SDL_MapGPUTransferBuffer(gpu(), xb, false) : 0;
-			if (map) {
-				for (uint32_t y = 0; y < h; y++) memcpy(map + 4 * w * y, (uint8_t *)rgba->pixels + (size_t)rgba->pitch * y, 4 * w);
-				SDL_UnmapGPUTransferBuffer(gpu(), xb);
-				SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu()); SDL_GPUCopyPass *cp = cmd ? SDL_BeginGPUCopyPass(cmd) : 0;
-				if (cp) { SDL_GPUTextureTransferInfo src = { .transfer_buffer = xb, .pixels_per_row = w, .rows_per_layer = h }; SDL_GPUTextureRegion dst = { .texture = tex, .w = w, .h = h, .d = 1 };
-					SDL_UploadToGPUTexture(cp, &src, &dst, false); SDL_EndGPUCopyPass(cp); gpu_submit(cmd); }
-				else { if (cmd) gpu_submit(cmd); SDL_ReleaseGPUTexture(gpu(), tex); tex = 0; }
-				if (bytes_out) *bytes_out = 4 * w * h;
-			} else if (tex) { SDL_ReleaseGPUTexture(gpu(), tex); tex = 0; }
-			if (xb) SDL_ReleaseGPUTransferBuffer(gpu(), xb);
-			SDL_DestroySurface(rgba);
-		}
+        tex=upload_replacement_surface(path,rgba,srgb,need_alpha,bytes_out,filter_art,cache);
 	}
 	free(buf);
 	return tex;
@@ -1434,18 +1520,23 @@ static void upload_texture(TexEntry *e, const GfxTexture *t) {
 	}
 	if (e->tex && e->rep) { SDL_ReleaseGPUTexture(gpu(), e->tex); e->tex = 0; e->bc = 0; }   /* (a replacement: the new bytes may be another texture's, or the game's own again) */
 	e->rep = 0;
-	if (!cube && texpack_on()) {   /* a texture pack's replacement for these bytes (texpack.c) */
-		const uint64_t h = texpack_hash(t); const char *path = texpack_find(h);
-		if (path) {
-			uint32_t nb = 0; SDL_GPUTexture *rt = texpack_upload(path, GFX_TEX_GAMMA(t->format) != 0, tex_has_alpha(t), &nb);
+    if (!cube && texpack_on()) {
+        const uint64_t h=texpack_hash(t);
+        const char *path=NULL;
+        SDL_GPUTexture *rt=NULL;
+        uint32_t nb=0;
+        int gamma=GFX_TEX_GAMMA(t->format)!=0;
+        path=texpack_find(h);
+        if (path) {
+            if (!rt) rt=texpack_upload(path,gamma,tex_has_alpha(t),&nb);
 			if (rt == (SDL_GPUTexture *)-1) {   /* the game's texture has transparency the replacement lacks: the game's own kept */
 				static int nref; if (nref++ < 16) fprintf(stderr, "    texpack: %016llX (texture %#x %ux%u fmt %#x) has transparent texels its replacement lacks: the game's own kept\n", (unsigned long long)h, t->data, t->width, t->height, t->format);
 				rt = 0; path = 0;
 			}
 			if (rt) {
 				if (e->tex) SDL_ReleaseGPUTexture(gpu(), e->tex);
-				e->tex = rt; e->rep = 1; e->bc = 0; e->layout = (t->u_mode >> 4) & 3; n_tex_uploads++;
-				static int told; if (told++ < 16) fprintf(stderr, "    texpack: %016llX (texture %#x %ux%u) -> %s\n", (unsigned long long)h, t->data, t->width, t->height, path);
+				e->tex = rt; e->rep = 1; e->replacement_bytes=nb; e->bc = 0; e->layout = (t->u_mode >> 4) & 3; n_tex_uploads++;
+				static int told; if (told++ < 16 || getenv("RECOMP_TEXTURE_TRACE")) fprintf(stderr, "    texpack: %016llX (texture %#x %ux%u) -> %s\n", (unsigned long long)h, t->data, t->width, t->height, path);
 				return;
 			}
 			static int bad; if (path && bad++ < 8) fprintf(stderr, "    texpack: %s couldn't be loaded\n", path);
@@ -1549,7 +1640,7 @@ decode:
  * a third more) */
 static void tex_account(TexEntry *e) {
 	const uint64_t px = (uint64_t)e->width * e->height * (e->layout == 3 ? 6 : 1);
-	const uint64_t b = e->tex ? (e->bc ? px : px * (tex_wide(e->format) ? 16 : 4)) * 4 / 3 : 0;
+	const uint64_t b = e->tex && e->rep ? e->replacement_bytes : e->tex ? (e->bc ? px : px * (tex_wide(e->format) ? 16 : 4)) * 4 / 3 : 0;
 	tex_bytes += b - e->bytes; e->bytes = b;
 }
 /* ---- change detection. The CPU rewrites textures in place -- Unit 13 draws its menu text into a
@@ -1624,6 +1715,11 @@ static TexEntry *get_texture(const GfxTexture *t) {
 	{ int hint = tex_index[key] - 1; if (hint >= 0 && hint < ntextures && TEX_MATCH(&textures[hint])) e = &textures[hint]; }
 	if (!e) for (int i = 0; i < ntextures; i++) { TexEntry *x = &textures[i]; if (TEX_MATCH(x)) { e = x; tex_index[key] = (uint16_t)(i + 1); break; } }
 	#undef TEX_MATCH
+#ifdef RECOMP_JAIL_TEXT
+    extern int jail_pc_version(void);
+    int icon_version=((t->width==390 && t->height==18) || ((t->width==15 || t->width==17) && t->height==15) || (t->width==280 && t->height==64)) ? jail_pc_version():0;
+    if(e && e->icon_version!=icon_version)e->layout=-1;
+#endif
 	if (e && e->ph && e->layout == layout && !e->full) {   /* the common case: nothing written over it since its last check */
 		int fresh = watch && !e->hot ? gwatch_unchanged(e->addr, e->span, &e->wclock) && (!tex_verify() || e->checked_frame == gpu_frame_no + 1)
 		                             : e->checked_frame == gpu_frame_no + 1;   /* hot, or no watch: once a frame */
@@ -1697,7 +1793,10 @@ static TexEntry *get_texture(const GfxTexture *t) {
 		memset(e, 0, sizeof *e); e->addr = t->data; e->format = t->format; e->width = t->width; e->height = t->height; e->palette = t->palette; n_tex_new++;
 	}
 	tex_index[key] = (uint16_t)(e - textures + 1);
-	e->span = span; e->nph = tex_pages(t->data, span); e->ph = calloc(e->nph ? e->nph : 1, sizeof *e->ph);
+	#ifdef RECOMP_JAIL_TEXT
+    e->icon_version=icon_version;
+#endif
+    e->span = span; e->nph = tex_pages(t->data, span); e->ph = calloc(e->nph ? e->nph : 1, sizeof *e->ph);
 	e->hot = e->streak = e->calm = e->full = 0; e->big_frame = 0;
 	if (watch) e->wclock = gwatch_protect(e->addr, span);   /* before the bytes are hashed and decoded */
 	{ uint32_t none = 0; tex_rehash(e, 1, 0, 0, &none); }
@@ -1713,7 +1812,7 @@ static TexEntry *get_texture(const GfxTexture *t) {
 typedef struct {
 	uint32_t addr, width, height, stride, format;
 	uint8_t type;    /* SceGxmColorSurfaceType (GfxTarget.type): the layout guest memory holds this surface in -- the download/upload encoders must use it (Unit 13's G-buffer is tiled; written linearly, the ambient pass read 32x32 blocks of garbage) */
-	SDL_GPUTexture *color, *depth;
+	SDL_GPUTexture *color, *depth, *ms_color;
 	SDL_GPUTexture *own_depth;    /* the depth texture get_target made for it, if any -- `depth` is usually the depth table's (a scene binds its surface's: gfx_gpu_begin_scene), which this entry must never release */
 	SDL_GPUTexture *fetch_copy;   /* a copy of `color` taken before a FRAGCOLOR draw, for that draw to sample (made on first need) */
 	SDL_GPUTexture *lo;           /* render scale > 1: the 1x copy guest-memory syncs go through (made on first need) */
@@ -1840,6 +1939,8 @@ static int want_rscale_x(int n) {
 	int x = (int)xf; if ((float)x < xf * 0.97f) x++;   /* rounded up, unless within 3%: 32:9 at 2x is 4.03 -- 5 drew 24% more pixels on every wide target for a 0.7% narrower picture (at 1x, 2.01 drew 3x) */
 	return x < n ? n : x > 8 ? (8 > n ? 8 : n) : x;   /* 8: a 2048-wide target stays within Metal's 16384 */
 }
+int jail_render_width(int scale) { return 960 * want_rscale_x(scale); }
+
 /* RECOMP_GPU_PRESENT_NOSYNC=1 (headless measurement): a presented frame is NOT downloaded to guest memory
  * at present when nothing reads it there. With a window the frame goes to the swapchain from its GPU
  * texture and guest memory keeps the frame before it (gfx_gpu_present); headless, nothing shows the
@@ -1861,7 +1962,13 @@ static int fetch_blit(void) {
 static int present_nosync(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_GPU_PRESENT_NOSYNC"); v = !(e && *e && *e == '0'); } return v; }   /* headless present default: lazy (2026-11-07); =0 restores the eager guest-memory present */
 static void render_scale_init(void) {
 	static int done; if (done) return; done = 1;
-	const char *e = getenv("RECOMP_RENDER_SCALE"); int n = e ? atoi(e) : settings_int("render_scale", 1);   /* the environment over the game's settings.ini */
+	int initial = 1;
+#ifdef RECOMP_JAIL_TEXT
+	/* JAIL's desktop window on Retina is 1920 x 1088 at its default size. */
+	const char *title = getenv("RECOMP_TITLE");
+	if (title && !strcmp(title, "PCSG00615")) initial = 2;
+#endif
+	const char *e = getenv("RECOMP_RENDER_SCALE"); int n = e ? atoi(e) : settings_int("render_scale", initial);
 	if (n < 1) n = 1; if (n > RSCALE_MAX) n = RSCALE_MAX;
 	if (getenv("RECOMP_GFX_CHECK")) n = 1;
 	rscale = n; rscale_x = want_rscale_x(n); metrics_set_render_scale(n);
@@ -1923,6 +2030,7 @@ static int trace_sync(void) {   /* RECOMP_GPU_TRACE_SYNC=1: every sync, flush an
  * the depth-only scratch target, aborted in SDL's pending-destroy list (pointer being freed was not
  * allocated) */
 static void target_release(TargetEntry *e) {
+	if (e->ms_color) { SDL_ReleaseGPUTexture(gpu(), e->ms_color); e->ms_color=NULL; }
 	if (e->color) SDL_ReleaseGPUTexture(gpu(), e->color);
 	if (e->fetch_copy) SDL_ReleaseGPUTexture(gpu(), e->fetch_copy);
 	if (e->lo) SDL_ReleaseGPUTexture(gpu(), e->lo);
@@ -1930,6 +2038,17 @@ static void target_release(TargetEntry *e) {
 	if (e->own_depth) SDL_ReleaseGPUTexture(gpu(), e->own_depth);
 	if (e->mv) SDL_ReleaseGPUTexture(gpu(), e->mv);
 	e->color = e->fetch_copy = e->lo = e->snap = e->depth = e->own_depth = e->mv = 0;
+}
+static int jail_color_samples(TargetEntry *e, SDL_GPUTextureCreateInfo tci) {
+    tci.sample_count=jail_samples();
+    if (tci.sample_count==SDL_GPU_SAMPLECOUNT_1) return 1;
+    tci.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    e->ms_color=SDL_CreateGPUTexture(gpu(), &tci);
+    if (e->ms_color) return 1;
+    fprintf(stderr,"JAIL MSAA target %ux%u: %s\n",tci.width,tci.height,SDL_GetError());
+    target_release(e);
+    memset(e,0,sizeof *e);
+    return 0;
 }
 /* FSR upscaling (M4, RECOMP_FSR_RENDER=<n> below the render scale): the main target -- by its address and size, last
  * frame's -- is drawn at that internal scale; FSR writes the frame at the render scale into the same address's entry at
@@ -1959,7 +2078,8 @@ static TargetEntry *get_target_at(const GfxTarget *t, uint8_t sx, uint8_t sy) {
 		if (t->depth && !e->own_depth) {
 			SDL_GPUTextureCreateInfo dci = { .type = SDL_GPU_TEXTURETYPE_2D, .format = depth_format(), .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
 				.width = TSX(e, e->width), .height = TSY(e, e->height), .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1 };
-			e->depth = e->own_depth = SDL_CreateGPUTexture(gpu(), &dci);
+			dci.sample_count=jail_samples();
+		e->depth = e->own_depth = SDL_CreateGPUTexture(gpu(), &dci);
 		}
 		return e;
 	}
@@ -1978,8 +2098,10 @@ static TargetEntry *get_target_at(const GfxTarget *t, uint8_t sx, uint8_t sy) {
 		.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
 		.width = TSX(e, e->width), .height = TSY(e, e->height), .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1 };
 	e->color = SDL_CreateGPUTexture(gpu(), &tci);
+    if (!jail_color_samples(e,tci)) return 0;
 	if (t->depth) {
 		SDL_GPUTextureCreateInfo dci = tci; dci.format = depth_format(); dci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+		dci.sample_count=jail_samples();
 		e->depth = e->own_depth = SDL_CreateGPUTexture(gpu(), &dci);
 	}
 	if (!e->color || (t->depth && !e->depth)) {   /* the software path takes this scene instead */
@@ -2347,7 +2469,7 @@ static void pipe_create_info(const GfxDraw *d, const ShaderEntry *vs, const Shad
 		ci.rasterizer_state.enable_depth_bias = true; ci.rasterizer_state.depth_bias_constant_factor = (float)d->depth_bias_units;
 		ci.rasterizer_state.depth_bias_slope_factor = (float)(d->depth_bias_factor * dbs); ci.rasterizer_state.depth_bias_clamp = 0;   /* (bias_scale) */
 	}
-	ci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+	ci.multisample_state.sample_count = jail_samples();
 	ci.depth_stencil_state = dss;
 	ci.target_info.num_color_targets = 1;   /* (the colour target: the job's copy of ctd, pipeline_build) */
 	ci.target_info.has_depth_stencil_target = has_depth; ci.target_info.depth_stencil_format = depth_format();
@@ -2402,7 +2524,10 @@ static PipeEntry *get_pipeline(const GfxDraw *d, const ShaderEntry *vs, const Sh
 }
 
 /* ---------------------------------------------------------------- scene/draw */
+static float jail_k = 1.f;
 static GfxTarget scene_target; static int scene_first_draw, scene_soft;
+#include "jail_hud.h"
+#include "jail_create.h"
 
 /* ---------------------------------------------------------------- depth/stencil buffers, per surface address
  * One depth texture per depth/stencil surface address (ds_data; the colour address for an old
@@ -2435,6 +2560,8 @@ static DepthEntry *depth_entry_for(const GfxTarget *t, int sx, int sy, int *fres
 	memset(d, 0, sizeof *d); d->key = key; d->w = t->stride; d->h = t->height; d->sx = (uint8_t)sx; d->sy = (uint8_t)sy; d->ds_stride = t->ds_stride ? t->ds_stride : t->stride; d->fmt = t->ds_format; d->type = t->ds_type; d->msx = mx; d->msy = my; d->used = ++depthg_clock; d->gen = d->zgen = ++write_clock;
 	SDL_GPUTextureCreateInfo dci = { .type = SDL_GPU_TEXTURETYPE_2D, .format = depth_format(), .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,   /* SAMPLER: a depth buffer read back as an X8U24 texture is a view of this (target_view) */
 		.width = TSX(d, d->w), .height = TSY(d, d->h), .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1 };
+	dci.sample_count=jail_samples();
+	if (dci.sample_count!=SDL_GPU_SAMPLECOUNT_1) dci.usage=SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
 	d->tex = SDL_CreateGPUTexture(gpu(), &dci);
 	if (fresh) *fresh = 1;
 	return d;
@@ -2505,7 +2632,7 @@ static SDL_GPUGraphicsPipeline *preload_pipeline(int bit) {   /* -1: the depth p
 	ci.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
 	ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL; ci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
 	ci.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE; ci.rasterizer_state.enable_depth_clip = false;
-	ci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+	ci.multisample_state.sample_count = jail_samples();
 	SDL_GPUDepthStencilState dss = {0};
 	if (bit < 0) { dss.enable_depth_test = true; dss.enable_depth_write = true; dss.compare_op = SDL_GPU_COMPAREOP_ALWAYS; }
 	else {
@@ -2584,11 +2711,12 @@ static TargetEntry *scratch_target(const GfxTarget *t) {
 	TargetEntry *e = &scratch_entry;
 	uint8_t sx, sy; target_scale(t->width, t->height, &sx, &sy);
 	if (!e->color || e->width != t->stride || e->height != t->height || e->sx != sx || e->sy != sy) {
-		if (e->color) SDL_ReleaseGPUTexture(gpu(), e->color);
+		target_release(e);
 		memset(e, 0, sizeof *e); e->width = t->stride; e->height = t->height; e->kind = TK_U8; e->sx = sx; e->sy = sy;
 		SDL_GPUTextureCreateInfo tci = { .type = SDL_GPU_TEXTURETYPE_2D, .format = kind_format(e->kind), .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
 			.width = TSX(e, e->width), .height = TSY(e, e->height), .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1 };
 		e->color = SDL_CreateGPUTexture(gpu(), &tci);
+    if (!jail_color_samples(e,tci)) return 0;
 		if (!e->color) { fprintf(stderr, "    gpu: depth-only scene %ux%u: %s\n", e->width, e->height, SDL_GetError()); return 0; }
 	}
 	e->used = ++target_clock; e->depth = 0;
@@ -3241,6 +3369,8 @@ void gfx_gpu_begin_scene(const GfxTarget *t) {
 	batch_flush("scene begun without an end");   /* normally empty: gfx_gpu_end_scene flushed (targets and depth surfaces may be evicted below) */
 	vis_complete(0);   /* visibility counters the GPU has finished: into guest memory */
 	scene_target = *t;
+    jail_k = t->width == 960 && t->height == 544 && jail_display() ? window_aspect_widen() : 1.f;
+    jail_hud_begin(jail_k, t->data);
 	scene_hud = hud_scene(t->data); scene_disp_draws = 0;
 	static int no_depth_only = -1; if (no_depth_only < 0) no_depth_only = getenv("RECOMP_GPU_NO_DEPTH_ONLY") != 0;   /* RECOMP_GPU_NO_DEPTH_ONLY=1: depth-only scenes on the software path, as before */
 	scene_entry = t->data ? get_target(t) : t->depth && t->ds_data && t->width && !no_depth_only ? scratch_target(t) : 0;
@@ -4236,7 +4366,7 @@ typedef struct { int pos, view, from_depth, hoisted, job; SDL_GPUTexture *src, *
 static struct {
 	BatchDraw *d; int n, cap;
 	BatchEvent *ev; int nev, evcap;
-	SDL_GPUTexture *color, *depth;
+	SDL_GPUTexture *color, *depth, *ms_color;
 	int clear_ds, debug_clear; float clear_z; uint8_t clear_s;
 	int nq; uint32_t qaddr[256]; uint8_t qset[256];   /* the batch's visibility queries: slot k counts into guest word qaddr[k] */
 	SDL_GPUTexture *mv; int mv_clear;   /* the scene's motion target (RECOMP_MV) and whether its pass clears it first */
@@ -4553,7 +4683,12 @@ static void batch_flush_body(const char *why) {
 		int end = e < batch.nev ? batch.ev[e].pos : batch.n;
 		if (end > pos) {   /* the scene's draws [pos, end) in one render pass */
 			SDL_GPUColorTargetInfo cti = { .texture = batch.color, .load_op = batch.debug_clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD, .clear_color = (SDL_FColor){0, 1, 0, 1}, .store_op = SDL_GPU_STOREOP_STORE };
-			/* depth/stencil: cleared to the surface's background values by the scene's first pass
+			if (batch.ms_color) {
+                cti.texture=batch.ms_color;
+                cti.resolve_texture=batch.color;
+                cti.store_op=SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+            }
+            /* depth/stencil: cleared to the surface's background values by the scene's first pass
 			 * unless force-loaded, loaded otherwise; always stored -- later passes and later scenes
 			 * sharing the surface load it (force_store's guest-memory round trip isn't done: the
 			 * combined format's download layout is backend-defined) */
@@ -5734,7 +5869,214 @@ void gfx_gpu_build_status(double *wait_ms, double *total_ms, int *inflight) {
 	*total_ms = __atomic_load_n(&build_wait_total, __ATOMIC_RELAXED) / 1e6 + *wait_ms;
 	pthread_mutex_lock(&bq_m); *inflight = bq_inflight - bq_low; pthread_mutex_unlock(&bq_m);   /* (the recipes' prebuilds aren't the game waiting) */
 }
+/* A battle is drawn into a second 960x544 surface. Its final blit already
+ * includes the new viewport. Transform the constituent sprites only once. */
+static int jail_surface(const GfxTexture *t) {
+    if (t->width == 960 && t->height == 544)
+        for (int i = 0; i < ntargets; ++i)
+            if (targets[i].addr == t->data && targets[i].color) return 1;
+    return 0;
+}
+
+#include "jail_preview.h"
+static void jail_layout(const GfxDraw *d, SDL_GPUViewport *vp, SDL_Rect *clip) {
+    /* The clear is a clip-space triangle. Its stale texture slot may
+     * contain the previous logo, but it always clears the entire target. */
+    if (d->vprog==0x8132889c && d->stride[0]==8 && d->count==3) return;
+    if (d->vprog == 0x81328660 && d->stride[0] == 16 && d->stream[0] && d->count == 4) {
+        /* Solid transitions have no sampler. Their texture slot is stale. */
+        const float *v = (const float *)G(d->stream[0]);
+        if (v[0] == 0 && v[1] == 0 && v[12] == 960 && v[13] == 544) return;
+    } else if (jail_surface(&d->tex[0])) return;
+    /* Save capture copies the scene to a fixed rectangle at the origin.
+     * Moving this quad even a few pixels crops the CPU's RGB565 read. */
+    if (d->vprog==0x8132b3a4 && d->count==4 && d->stride[0]==48 && d->stream[0] &&
+        d->tex[0].width==960 && d->tex[0].height==544 && d->tex[0].format==0x0c000000) {
+        const float *v=(const float *)G(d->stream[0]);
+        if (v[0]==0 && v[1]==0 && v[36]==130 && v[37]==71) return;
+    }
+    int w = 960 * scene_sx, h = 544 * scene_sy;
+    float x = jail_k > 1 ? 1.f / jail_k : 1.f;
+    float y = jail_k < 1 ? jail_k : 1.f;
+    float dx=.5f*(1-x), dy=.5f*(1-y);
+    jail_hud_place(d, scene_target.data, &x, &y, &dx, &dy);
+    vp->x = vp->x*x+w*dx; vp->w *= x;
+    vp->y = vp->y*y+h*dy; vp->h *= y;
+    if (clip->w != w || clip->h != h) {
+        int l = (int)fmaxf(0, floorf(clip->x*x+w*dx));
+        int r = (int)fminf(w, ceilf((clip->x+clip->w)*x+w*dx));
+        int a = (int)fmaxf(0, floorf(clip->y*y+h*dy));
+        int b = (int)fminf(h, ceilf((clip->y+clip->h)*y+h*dy));
+        if (r <= l || b <= a) { vp->x = (float)w; return; }
+        *clip = (SDL_Rect){l, a, r-l, b-a};
+    }
+}
+
+static void gpu_draw_one(const GfxDraw *d, int edge_draw);
+
+#ifdef RECOMP_JAIL_TEXT
+/* Extend the painted edges independently. Menu labels may be baked into a
+ * transparent 1024x544 layer: its centre must match the text and cursor.
+ * Never zoom the whole texture to fill. The moving arena has extra bleed. */
+static int jail_edges(const GfxDraw *d) {
+    const GfxTexture *t = &d->tex[0];
+    if((t->format>>24)>=0x90 && (t->format>>24)<=0x92)return 0;
+    if ((t->width != 1024 && t->width != 960 && t->width != 962) || jail_surface(t) ||
+        d->vprog != 0x8132b3a4 || d->count != 4 || !d->indices ||
+        d->stride[0] != 48 || !d->stream[0]) return 0;
+    for (unsigned i=0; i<4; i++)
+        if ((d->index_format ? RD32(d->indices+4*i) : RD16(d->indices+2*i)) >= 4) return 0;
+    typedef struct { float x,y,z; uint32_t color; float u,v; uint8_t pad[24]; } QuadVertex;
+    const QuadVertex *q = (const QuadVertex *)G(d->stream[0]);
+    if (q[0].x != q[2].x || q[0].y != q[1].y || q[3].x != q[1].x ||
+        q[3].y != q[2].y || q[0].x > 0 || q[3].x < 960) return 0;
+    int horizontal = jail_k > 1;
+    int full = q[0].y <= 0 && q[3].y >= 544;
+    if (!full && !(horizontal && (t->height == 240 || t->height == 16 || t->height == 3 || t->height == 111 || t->height == 102 || t->height == 12 || t->height == 46 || t->height == 128))) return 0;
+    /* The lines, glyphs and footer are baked into the same overlay. Only
+     * continue the footer. The noise texture below it tiles at native density. */
+    uint64_t id = full && t->data && (t->height==544 || t->height==546) ? texpack_hash(t) : 0;
+    /* The title gradient and highlight are independent of the logo and
+     * text. Stretch those two layers once, with no mirrored side strips. */
+    if ((horizontal && id==UINT64_C(0x2F04B550C0BEC362)) || (horizontal && t->height==46 && t->width==960 && jail_hud.title) ||
+        (horizontal && t->height==46 && t->width==960 && texpack_hash(t)==UINT64_C(0xBA3FF5EA0EB9B13A))) {
+        if(t->height==46)jail_hud.title=1;
+        gpu_draw_one(d,1);
+        return 1;
+    }
+    static const uint64_t profiles[]={
+        UINT64_C(0x6D0DFA5AFD18601D),
+        UINT64_C(0x11F0609A863E032A),
+        UINT64_C(0xD5C4EC2E08C47217),
+        UINT64_C(0xEC61E54891BC0000),
+        UINT64_C(0xD02DD7E0B87197A5),
+        UINT64_C(0xED3C3D2616DD428D),
+        UINT64_C(0xED10368DA1FFC714),
+        UINT64_C(0xA45CBEE906E2AAC1),
+        UINT64_C(0x6D3C03F73DCFBB43),
+        UINT64_C(0x30AD24C2936DE437),
+        UINT64_C(0x6841431D8E92CE66),
+        UINT64_C(0x32725B5A07A9D5EA)
+    };
+    int profile=0;
+    if(id)for(unsigned i=0;i<sizeof profiles/sizeof *profiles;i++)
+        if(id==profiles[i]){profile=1;break;}
+    int splash=id==UINT64_C(0x2F04B550C0BEC362) || id==UINT64_C(0xF3EC44A2EC31423B) || id==UINT64_C(0xBCBDB451833DA3AF) ||
+               id==UINT64_C(0x585800E40CE1D8E8) || id==UINT64_C(0x8447213E668DB289) ||
+               id==UINT64_C(0x8A71B2043CC9B991);
+    int grid = id==UINT64_C(0x8B97EBD91511C466) || id==UINT64_C(0xFBC5C8D73FF9DBC6) ||
+               id==UINT64_C(0xB1E125B629840B26);
+    int gallery = id==UINT64_C(0x693F171C42E5FCB2) || id==UINT64_C(0x0CBBC3EA2CAA1F53);
+    int noise = id==UINT64_C(0x1A5CB8460222F22D) || id==UINT64_C(0x0868CE6894531A52) || id==UINT64_C(0x3A910CBC3A9F3AFF) ||
+                id==UINT64_C(0x58F16F2CF4392625) || id==UINT64_C(0x1E11D28F9F8ACDCA) ||
+                id==UINT64_C(0x30C314337A10A9E9);
+    static uint32_t scratch;
+    extern uint32_t guest_alloc(uint32_t, uint32_t);
+    if (!scratch) scratch = guest_alloc(12 * sizeof(QuadVertex),64);
+    if (!scratch) return 0;
+    float extra = horizontal ? 480.f*(jail_k-1) : 272.f*(1.f/jail_k-1);
+    float span = horizontal ? 960.f : 544.f;
+    float extent = horizontal ? t->width : t->height;
+    if((splash || profile) && q[0].x==0 && q[3].x==960 && q[0].y==0 && q[3].y==544){
+        /* Split in the white margin. Preserve the centre's aspect and
+         * keep the painted border on the physical edge on both axes. */
+        const float inset=profile?(horizontal?85:55):(horizontal?140:115);
+        const float source[]={0,inset,span-inset,span};
+        const float border=(inset+extra)*span/(span+2*extra);
+        const float dest[]={0,border,span-border,span};
+        for(int part=0;part<3;part++){
+            GfxDraw strip=*d;
+            strip.stream[0]=scratch+part*4*sizeof(QuadVertex);
+            QuadVertex *out=(QuadVertex *)G(strip.stream[0]);
+            for(int i=0;i<4;i++){
+                int k=part+!!(i&(horizontal?1:2));
+                out[i]=q[i];
+                float f=source[k]/span;
+                if(horizontal){
+                    out[i].x=dest[k];
+                    out[i].u=q[0].u+f*(q[3].u-q[0].u);
+                }else{
+                    out[i].y=dest[k];
+                    out[i].v=q[0].v+f*(q[3].v-q[0].v);
+                }
+            }
+            gpu_draw_one(&strip,1);
+        }
+        return 1;
+    }
+    int arena = full && q[0].x < 0 && q[3].x > 960 && t->height == 544;
+    for (int side=0; side<2; ++side) {
+        GfxDraw edge = *d;
+        edge.stream[0] = scratch + side * 4 * sizeof(QuadVertex);
+        QuadVertex *v = (QuadVertex *)G(edge.stream[0]);
+        float margin = extra * span / (span + 2 * extra);
+        if (horizontal && t->height==240 && q[0].y>200)
+            margin *= 1.f + (side ? -1 : 1)*jail_hud.spread;
+        if (margin<=0 || (grid && !horizontal && !side)) continue;
+        for (int i=0; i<4; ++i) {
+            unsigned axis = horizontal ? 1 : 2;
+            int idx = (i & ~axis) | (side ? axis : 0);
+            v[i] = q[idx];
+            float *coord = horizontal ? &v[i].x : &v[i].y;
+            float *uv = horizontal ? &v[i].u : &v[i].v;
+            int outside = !!(i & axis) == side;
+            /* Never sample beyond the authored half of a panorama. Align both
+             * edge quads with the same subpixel boundary as the main viewport. */
+            float inset = outside ? ((arena || noise) ? fminf(extra,span*.5f-1) : (full ? fminf(extra, 28.f) : 2.f)) : .5f;
+            *uv += (side ? -1 : 1)*inset/extent;
+            if (gallery) *uv = horizontal ? 2.f/extent : (side ? 540.f : 2.f)/extent;
+            if (noise && horizontal && !outside) *uv += (side ? -1 : 1)*1.5f/extent;
+            if (grid) {
+                if (horizontal) {
+                    v[i].u=940.f/t->width;
+                    if (!(i&2)) { v[i].y=510; v[i].v=510.f/t->height; }
+                } else {
+                    v[i].u=940.f/t->width;
+                    v[i].v=538.f/t->height;
+                }
+            }
+            *coord = side ? (outside ? span : span-margin) : (outside ? 0 : margin);
+        }
+        gpu_draw_one(&edge, 1);
+    }
+    return 0;
+}
+#endif
+
 void gfx_gpu_draw(const GfxDraw *d) {
+#ifdef RECOMP_JAIL_TEXT
+    static int jail_controls=-1;
+    if(jail_controls<0)jail_controls=jail_display();
+    if(jail_controls && d->vprog==0x8132b3a4 && d->count==4 && d->stride[0]==48 && d->stream[0]){
+        static int clocktrace=-1;
+        if(clocktrace<0)clocktrace=getenv("JAIL_TIMING_TRACE")!=NULL;
+        if(clocktrace && d->tex[0].width==1024 && d->tex[0].height==408){
+            const float *p=(const float*)G(d->stream[0]);
+            fprintf(stderr,"JT %llu %llu %.1f %.1f %.1f %.1f\n",(unsigned long long)display_frames(),(unsigned long long)plat_now_us(),p[0],p[1],p[4]*1024,p[5]*408);
+        }
+        extern void jail_pc_sprite(uint64_t,int,int,int,int,unsigned,float);
+        if(d->tex[0].width==280 && d->tex[0].height==64 && jail_create_state()==JC_WRITING) jail_create_prompt();
+        const float *v=(const float*)G(d->stream[0]);
+        /* Only the 31 px HP fill, never its 34 px track or delayed trail. */
+        if(d->tex[0].width==1024 && d->tex[0].height==40 &&
+           ((v[0]==220 && v[1]==8 && v[25]==39) || (v[0]==340 && v[1]==502 && v[25]==533))){
+            static JailGauge gauges[2];
+            int player=v[1]>300;
+            if(jail_impact(&gauges[player],display_frames(),v[12]-v[0])){
+                extern void jail_pad_hit(int);
+                jail_pad_hit(player);
+                if(getenv("JAIL_HIT_TRACE"))fprintf(stderr,"JAIL impact %s frame %llu\n",player?"player":"enemy",(unsigned long long)display_frames());
+            }
+        }
+        if(v[0]>-1024 && v[0]<2048 && v[1]>-1024 && v[1]<2048)
+            jail_pc_sprite(display_frames(),d->tex[0].width,d->tex[0].height,v[0],v[1],RD32(d->stream[0]+12),v[4]);
+    }
+    if (jail_k != 1.f && scene_entry && !scene_soft && jail_edges(d))return;
+#endif
+    gpu_draw_one(d, 0);
+}
+
+static void gpu_draw_one(const GfxDraw *d, int edge_draw) {
 	if (!gpu() || !scene_entry) { if (!gpu() || scene_soft) gfx_soft_draw(d); return; }   /* (no target and no software scene: nothing begun to draw into -- dropped) */
 	disp_note(DISP_DRAWS);
 	if (ao_scene) ao_note_draw(d);   /* the main scene's camera, for its ambient occlusion */
@@ -6131,7 +6473,7 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	  } }
 	BatchDraw *b = batch_add();
 	if (batch.n == 1) {
-		batch.color = scene_entry->color; batch.depth = scene_target.depth ? scene_entry->depth : 0; batch.debug_clear = debug_clear;
+		batch.ms_color = scene_entry->ms_color; batch.color = scene_entry->color; batch.depth = scene_target.depth ? scene_entry->depth : 0; batch.debug_clear = debug_clear;
 		/* an old capture (ds_data 0) clears to 1.0/0, as before */
 		batch.clear_ds = ds_clear; batch.clear_z = scene_target.ds_data ? scene_target.ds_background_depth : 1.0f; batch.clear_s = scene_target.ds_data ? scene_target.ds_background_stencil : 0;
 	}
@@ -6158,6 +6500,8 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	}
 	if (fetch_ev >= 0 && !b->hud) fetch_narrow(d, vs, &batch.ev[fetch_ev], vw, sx0, sy0, sx1, sy1);
 	b->vp = vp2; b->sc = (SDL_Rect){ sx0 * scene_sx, sy0 * scene_sy, (sx1 - sx0) * scene_sx, (sy1 - sy0) * scene_sy };
+    if (!edge_draw && jail_k != 1.f)
+        jail_layout(d, &b->vp, &b->sc);
 	if (mv_jit_scene && !b->hud) { b->vp.x += mv_jx; b->vp.y += mv_jy; mv_jit_draws++; }   /* (M3 jitter: the motion pass draws with the same viewport, its depth test agrees) */
 	else if (!b->hud && composite_mesh(d, pipe)) { float jx, jy; mv_jitter(mv_qframe, &jx, &jy); b->vp.x += jx; b->vp.y += jy; mv_jit_draws++; }
 	b->vring_off = vring_off; b->vbytes = vbytes; b->iring_off = iring_off; b->nidx = nverts; b->first_vertex = first_vertex; b->isize = isize; b->ibytes = 4 * iwords;
@@ -6503,7 +6847,10 @@ void gfx_gpu_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pi
 			if (x->addr == base && x->color && x->width == pitch && x->height == height && x->type == 0 && (x->kind == TK_U8 || x->kind == TK_U8S) && (!e || x->gen > e->gen)) e = x;
 		}
 		if (e) e->used = ++target_clock; else e = get_target(&t);
-		static const char *dump = (const char *)1; if (dump == (const char *)1) dump = getenv("RECOMP_GPU_DUMP_PRESENT");
+		#ifdef RECOMP_JAIL_TEXT
+        if(e && e->gpu_dirty)jail_preview(e->color,TSX(e,width),TSY(e,height));
+#endif
+        static const char *dump = (const char *)1; if (dump == (const char *)1) dump = getenv("RECOMP_GPU_DUMP_PRESENT");
 		static int shots = -1; if (shots < 0) shots = getenv("RECOMP_SHOT") != 0;
 		if (dump && e->color && (e->kind == TK_U8 || e->kind == TK_U8S) && (!shots || gfx_soft_shot_due())) {   /* (what the GPU drew last: a replay may have restored guest memory over it since); with RECOMP_SHOT, on the shot frames, "%u" in the path the frame */   /* RECOMP_GPU_DUMP_PRESENT=path: the frame at the render scale (guest memory and RECOMP_SHOT hold it at 1x), overwritten each present */
 			target_sync_for_gpu(e);   /* (a frame rendered before a render scale change is only in guest memory) */

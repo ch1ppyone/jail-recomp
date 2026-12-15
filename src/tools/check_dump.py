@@ -12,7 +12,7 @@ Why this matters: a PKG and a folder dump are protected by different layers.
                                  the title's klicensee
   Vitamin / FAGDec dump       -> eboot.bin is a plain ELF: usable now, only the
                                  firmware keys (already local) are needed
-  rePatch / translation patch -> the replacement files are plaintext; whatever
+  rePatch / file replacement -> the replacement files are plaintext; whatever
                                  it ships is immediately analysable
 
 So "I found a VPK" is not a yes/no answer: the tool reads the actual bytes and
@@ -179,7 +179,7 @@ def main(argv=None) -> int:
     res["resource_present"] = bool(d)
     res["resource_readable"] = bool(d) and entropy(d) < 7.9
 
-    # rePatch-style translation patch?
+    # rePatch-style file replacement?
     res["repatch_paths"] = sorted({n.split("/")[0] for n in src.names if "/rePatch/" in "/" + n or n.startswith("rePatch/")})[:5]
 
     verdict, why = "UNKNOWN", []

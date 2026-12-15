@@ -13,6 +13,10 @@
 #define _GNU_SOURCE   /* (glibc's dladdr and Dl_info: vo_chain) */
 #endif
 #include <math.h>
+#ifdef RECOMP_JAIL_TEXT
+#include "jail_audio.h"
+#include "jail_display.h"
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +61,8 @@ enum { DEF_MASTER = 1, DEF_SIMPLE, DEF_REVERB, DEF_OTHER, DEF_SCREAM, DEF_SCREAM
 typedef struct Voice {
 	uint32_t handle, def;
 	int playing, paused;
+    int jail_bus;
+    float jail_gain, jail_envelope;
 	int started;   /* the game's Play on a voice the runtime runs from its creation (master, reverb, bus): hle_ngs_voice_play_state */
 	uint32_t params[MAX_MODULES];          /* guest memory: each module's parameter block */
 	int bypass[MAX_MODULES];
@@ -457,7 +463,7 @@ static void h_voice_play(Cpu *c) {
 		static uint8_t said[512]; if (!said[VIDX(v)]) { said[VIDX(v)] = 1; fprintf(stderr, "    ngs: Play on voice %d, which plays already: left as it is (SCE_NGS_ERROR)\n", VIDX(v)); }
 		RET(HLE_NGS_ERROR); return;
 	}
-	if (v) { v->playing = 1; v->paused = 0; v->buffer = 0; v->byte_pos = 0; v->samples_gen = v->bytes_consumed = 0; v->loops_done = 0; v->upd_active = 0;
+	if (v) { v->jail_bus = 0; v->playing = 1; v->paused = 0; v->buffer = 0; v->byte_pos = 0; v->samples_gen = v->bytes_consumed = 0; v->loops_done = 0; v->upd_active = 0;
 		v->frac = 1; memset(v->rs_h, 0, sizeof v->rs_h); v->rs_i = 0;   /* (1: the first output fetches the first source sample) */
 		v->pcm_len = v->pcm_pos = 0; v->at9_cfg = 0; v->stage_on = 0;   /* (a fresh decoder: ATRAC9 frames carry state) */
 		v->ad_valid = 0; v->ad_idx = 0; memset(v->ad_hist, 0, sizeof v->ad_hist);
@@ -1094,6 +1100,10 @@ static void h_system_update(Cpu *c) {
 	int b = sched_block_begin();
 	pthread_mutex_lock(&lock);
 	dump_setup(); updates++;
+#ifdef RECOMP_JAIL_TEXT
+    static int jail=-1;
+    if(jail<0)jail=jail_display();
+#endif
 	static float tmp[2 * 4096];
 	uint32_t gn = granularity > 4096 ? 4096 : granularity;
 	for (int i = 0; i < nvoices; i++) if (voices[i].acc) memset(voices[i].acc, 0, sizeof(float) * 2 * gn);
@@ -1114,6 +1124,24 @@ static void h_system_update(Cpu *c) {
 			fprintf(stderr, "    vo: v%d def %u first audible us %llu upd %llu frame %llu samples_gen %u data %#x/%u hash %08x\n", i, v->def, (unsigned long long)vo_us(), (unsigned long long)updates, (unsigned long long)display_frames(), v->samples_gen, b0, n0, h);
 		}
 		voice_stages(v, tmp, gn);
+#ifdef RECOMP_JAIL_TEXT
+        if(jail && PCM_PLAYER(v->def) && v->params[0] && v->samples_gen){
+            if(!v->jail_bus){
+                v->jail_bus=1+jail_audio_source(RD8(v->params[0]+P_CHANNELS)==1);
+                v->jail_gain=.01f*jail_audio_percent(v->jail_bus-1);
+                if(vo_log_on())fprintf(stderr,"JAIL bus %d voice %d gain %.2f\n",v->jail_bus-1,i,v->jail_gain);
+            }
+            float target=.01f*jail_audio_percent(v->jail_bus-1);
+            if(target!=1 || v->jail_gain!=1){
+                float step=(target-v->jail_gain)/(gn?gn:1);
+                for(uint32_t k=0;k<gn;k++){
+                    v->jail_gain+=step;
+                    tmp[k*2]*=v->jail_gain; tmp[k*2+1]*=v->jail_gain;
+                }
+                v->jail_gain=target;
+            }
+        }
+#endif
 		if (v->released_out) {   /* keyed off and its release has run out: finished, no END_OF_DATA */
 			route(v, tmp, gn);
 			v->playing = 0; v->releasing = v->released_out = 0; v->finishing = 1;
@@ -1200,7 +1228,20 @@ static void h_system_update(Cpu *c) {
 		Voice *v = &voices[i];
 		if (!v->mix) continue;   /* master buses: the output granule */
 		if (dump_dir) for (uint32_t k = 0; k < 2 * gn; k++) master_clips[i] += v->acc[k] > 1 || v->acc[k] < -1;   /* (what a hard clip would cut) */
-		master_limit(v, v->acc, gn);
+		#ifdef RECOMP_JAIL_TEXT
+        if(jail && jail_audio_percent(JA_LEVEL)){
+            /* Gentle linked stereo compression before the existing peak limiter. */
+            float attack=1.f/(.008f*sample_rate), release=1.f/(.32f*sample_rate);
+            for(uint32_t k=0;k<gn;k++){
+                float *pair=v->acc+k*2;
+                float peak=fmaxf(fabsf(pair[0]),fabsf(pair[1]));
+                v->jail_envelope+=(peak-v->jail_envelope)*(peak>v->jail_envelope?attack:release);
+                float gain=1.35f/sqrtf(fmaxf(1.f,v->jail_envelope/.32f));
+                pair[0]*=gain; pair[1]*=gain;
+            }
+        }
+#endif
+        master_limit(v, v->acc, gn);
 		if (dump_dir) { char path[1024]; snprintf(path, sizeof path, "%s/master%d.wav", dump_dir, i); wav_put(&master_wav[i], path, sample_rate, 2, 3, v->acc, 2 * gn * 4); }
 		for (uint32_t k = 0; k < 2 * gn; k++) {
 			float s = v->acc[k] * 32767.0f;

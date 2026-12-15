@@ -16,8 +16,17 @@ static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 /* the game's own options: only ever in its own file (what each game's menu shows under its name: its hooks' options,
  * its server; first-launch hints are per game) -- every other key is the player's, the same in every game */
 static int game_key(const char *key) {
+#ifdef RECOMP_JAIL_TEXT
+	/* Keep JAIL's display choices local even when a shared launcher profile
+	 * is loaded. Other titles keep their usual shared display settings. */
+	const char *title = getenv("RECOMP_TITLE");
+	if (title && !strcmp(title, "PCSG00615") &&
+	    (!strncmp(key,"jail_",5) || !strcmp(key, "render_scale") || !strcmp(key, "post_aa") || !strcmp(key, "sharpen") ||
+	     !strcmp(key, "anisotropy") || !strcmp(key, "jail_aspect") || !strcmp(key, "frame_rate"))) return 1;
+#endif
 	static const char *const own[] = {"fov", "view_distance", "scenery_detail", "character_detail", "private_server", "net_redirect",
-	                                  "menu_hint_shown", "controller_layout", NULL};
+	                                  "menu_hint_shown", "controller_layout",
+	                                  "jail_text", "jail_size", "jail_spacing", "jail_hud", NULL};
 	for (int i = 0; own[i]; i++) if (!strcmp(own[i], key)) return 1;
 	return 0;
 }

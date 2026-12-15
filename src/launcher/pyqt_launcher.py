@@ -14,9 +14,11 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
+from manual_reader import open_manual, manual_dir
 from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QColor, QDesktopServices, QFont, QIcon, QKeyEvent, QPainter, QPen,
@@ -35,6 +37,7 @@ CONTENT_ID = "JP0700-PCSG00615_00-TOKYOGHOUL000001"
 #   * from the repository: tools in nativ/, user files in data/, builds in nativ/dump/;
 #   * from the packaged macOS app: everything shipped is in Contents/Resources,
 #     while the player's files, logs and builds live under Application Support.
+TOOLCHAIN_ENV = "ATIV_LINUX_TOOLCHAIN" if sys.platform.startswith("linux") else "ATIV_MAC_TOOLCHAIN"
 APP_RESOURCES = os.environ.get("JAIL_APP_RESOURCES")
 APP_MODE = bool(APP_RESOURCES)
 if APP_MODE:
@@ -56,14 +59,14 @@ if APP_MODE:
     # Input files may be shipped in the release's data/ directory, but all
     # generated dumps, builds, logs and settings belong to the user's library.
     DUMP = Path(os.environ.get("ATIV_DUMP", LIBRARY / "dump")).expanduser()
-    TOOLCHAIN = Path(os.environ.get("ATIV_MAC_TOOLCHAIN", NATIV / "toolchain"))
+    TOOLCHAIN = Path(os.environ.get(TOOLCHAIN_ENV, NATIV / "toolchain"))
 else:
     ROOT = Path(__file__).resolve().parents[2]
     NATIV = ROOT / "nativ"
     DATA_DIR = ROOT / "data"
     LOG_PATH = ROOT / "logs" / "launcher.log"
     DUMP = Path(os.environ.get("ATIV_DUMP", NATIV / "dump")).expanduser()
-    TOOLCHAIN = Path(os.environ.get("ATIV_MAC_TOOLCHAIN", Path.home() / "toolchains" / "ativ-mac"))
+    TOOLCHAIN = Path(os.environ.get(TOOLCHAIN_ENV, Path.home() / "toolchains" / ("ativ-linux" if sys.platform.startswith("linux") else "ativ-mac")))
 
 PIPELINE = NATIV / "pipeline" / "vitarecomp.py"
 GAME_DIR = DUMP / "decrypted" / TITLE
@@ -274,7 +277,14 @@ class IniFile:
             if key not in written:
                 result.append(f"{key}={value}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text("\n".join(result) + "\n")
+        with tempfile.NamedTemporaryFile("w", dir=self.path.parent, delete=False, encoding="utf-8") as file:
+            tmp=Path(file.name)
+            try:
+                file.write("\n".join(result)+"\n")
+                file.close()
+                tmp.replace(self.path)
+            finally:
+                tmp.unlink(missing_ok=True)
 
 
 def shared_settings_path() -> Path:
@@ -302,7 +312,7 @@ class Settings:
 
     def write(self, values: dict[str, object]) -> None:
         self.game.update(values)
-        self.shared.update(values)
+        self.shared.update({k: v for k, v in values.items() if k != "jail_aspect"})
 
 
 class KeyButton(QPushButton):
@@ -348,42 +358,7 @@ class KeyButton(QPushButton):
         self.captured.emit(name)
 
 
-class Launcher(QMainWindow):
-    def __init__(self) -> None:
-        super().__init__()
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        self.settings = QSettings(str(DATA_DIR / "launcher.ini"), QSettings.Format.IniFormat)
-        self.runtime = Settings()
-        self.process: QProcess | None = None
-        self.stages: list[tuple[str, list[str], bool]] = []
-        self.stage = 0
-        self.stage_fraction = 0.0
-        self.cancelled = False
-        self.data_state = "missing"
-        self.inputs: dict[str, Path | None] = {"pkg": None, "licence": None, "firmware": None}
-        self.validity: dict[str, str] = {}
-        self.valid_flags: dict[str, bool] = {}
-        self._pkg_cache: dict[tuple[str, int, int], tuple[bool, str]] = {}
-        self.bind_buttons: dict[str, KeyButton] = {}
-        self.output_tail: list[str] = []
-        self._loading = True
-
-        self.setWindowTitle("Tokyo Ghoul: JAIL — Recompiled")
-        self.setMinimumSize(1120, 820)
-        self.resize(1220, 830)
-        geometry = self.settings.value("geometry")
-        if geometry is not None:
-            self.restoreGeometry(geometry)
-
-        self.build_ui()
-        self.load_values()
-        self.refresh_bindings()
-        self.set_data_state("checking")
-        self._loading = False
-        QTimer.singleShot(0, self.refresh_data)
-        QTimer.singleShot(100, self.write_diagnostics)
-
+class GameInputs:
     # ---------------------------------------------------------------- discovery
     @staticmethod
     def find_file(folder: Path, patterns: tuple[str, ...], recursive: bool = True) -> Path | None:
@@ -450,6 +425,43 @@ class Launcher(QMainWindow):
             return False, "PUP header has no firmware version/entries"
         major, minor = (fw_version >> 24) & 0xFF, (fw_version >> 16) & 0xFF
         return True, f"{major}.{minor:02x}"
+
+
+class Launcher(QMainWindow, GameInputs):
+    def __init__(self) -> None:
+        super().__init__()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        self.settings = QSettings(str(DATA_DIR / "launcher.ini"), QSettings.Format.IniFormat)
+        self.runtime = Settings()
+        self.process: QProcess | None = None
+        self.stages: list[tuple[str, list[str], bool]] = []
+        self.stage = 0
+        self.stage_fraction = 0.0
+        self.cancelled = False
+        self.data_state = "missing"
+        self.inputs: dict[str, Path | None] = {"pkg": None, "licence": None, "firmware": None}
+        self.validity: dict[str, str] = {}
+        self.valid_flags: dict[str, bool] = {}
+        self._pkg_cache: dict[tuple[str, int, int], tuple[bool, str]] = {}
+        self.bind_buttons: dict[str, KeyButton] = {}
+        self.output_tail: list[str] = []
+        self._loading = True
+
+        self.setWindowTitle("Tokyo Ghoul: JAIL — Recompiled")
+        self.setMinimumSize(1120, 820)
+        self.resize(1220, 830)
+        geometry = self.settings.value("geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+
+        self.build_ui()
+        self.load_values()
+        self.refresh_bindings()
+        self.set_data_state("checking")
+        self._loading = False
+        QTimer.singleShot(0, self.refresh_data)
+        QTimer.singleShot(100, self.write_diagnostics)
 
     def refresh_data(self) -> None:
         self.detect_all()
@@ -638,6 +650,11 @@ class Launcher(QMainWindow):
             self.nav_group.addButton(button, index)
             layout.addWidget(button)
 
+        manual = QPushButton("06   MANUAL")
+        manual.setObjectName("nav")
+        manual.setCursor(Qt.CursorShape.PointingHandCursor)
+        manual.clicked.connect(lambda:open_manual(self,NATIV,"EN"))
+        layout.addWidget(manual)
         layout.addStretch(1)
         footer = QLabel("LOCAL BUILD\nPCSG00615 · 1.00")
         footer.setObjectName("footer")
@@ -906,9 +923,8 @@ class Launcher(QMainWindow):
         self.fit.addItem("Fill (crop)", "fill")
         self.fit.currentIndexChanged.connect(self.persist)
         self.aspect = QComboBox()
-        for label, value in (("Native (Vita)", "native"), ("16:10", "16:10"), ("3:2", "3:2"),
-                             ("21:9", "21:9"), ("32:9", "32:9"), ("Window", "window")):
-            self.aspect.addItem(label, value)
+        for mode, label in enumerate(("Auto", "Native (Vita)", "16:9", "16:10")):
+            self.aspect.addItem(label, mode)
         self.aspect.currentIndexChanged.connect(self.persist)
         self.osd = QComboBox()
         for label, value in (("Off", 0), ("FPS", 1), ("Full", 2)):
@@ -920,7 +936,7 @@ class Launcher(QMainWindow):
         self.fullscreen = QCheckBox("Fullscreen")
         self.fullscreen.stateChanged.connect(self.persist)
         self.toasts = QCheckBox("On-screen messages (shaders, trophies, input hints)")
-        self.toasts.setToolTip("Off by default in the desktop build. The same switch is in the game's menu: F10 → Game.")
+        self.toasts.setToolTip("Off by default in the desktop build.")
         self.toasts.stateChanged.connect(self.persist)
         for row, widget in enumerate((self.resolution, self.fps, self.fit,
                                       self.aspect, self.osd, self.volume)):
@@ -930,8 +946,8 @@ class Launcher(QMainWindow):
         grid.setColumnStretch(1, 1)
         display_layout.addSpacing(14)
         display_layout.addLayout(grid)
-        note = QLabel("The in-game settings menu is disabled in this build. "
-                      "These settings are saved for the next start.")
+        note = QLabel("Press F10 in the game for volume, fullscreen and the FPS counter. "
+                      "Changes in the launcher apply at the next start.")
         note.setObjectName("muted")
         note.setWordWrap(True)
         display_layout.addSpacing(12)
@@ -1044,8 +1060,9 @@ class Launcher(QMainWindow):
         self.fps.setCurrentIndex(index if index >= 0 else 0)
         index = self.fit.findData(values.get("aspect", "fit"))
         self.fit.setCurrentIndex(index if index >= 0 else 0)
-        index = self.aspect.findData(values.get("aspect_ratio", "native"))
-        self.aspect.setCurrentIndex(index if index >= 0 else 0)
+        legacy = {"native": 1, "window": 0, "16:10": 3}.get(values.get("aspect_ratio"), 2)
+        index = self.aspect.findData(number("jail_aspect", legacy))
+        self.aspect.setCurrentIndex(index if index >= 0 else 2)
         index = self.osd.findData(number("osd", 0))
         self.osd.setCurrentIndex(index if index >= 0 else 0)
         self.fullscreen.setChecked(number("fullscreen", 0) != 0)
@@ -1065,7 +1082,7 @@ class Launcher(QMainWindow):
             "render_scale": self.resolution.currentData() or 1,
             "frame_rate": self.fps.currentData() or 30,
             "aspect": self.fit.currentData() or "fit",
-            "aspect_ratio": self.aspect.currentData() or "native",
+            "jail_aspect": self.aspect.currentData(),
             "osd": self.osd.currentData() or 0,
             "fullscreen": 1 if self.fullscreen.isChecked() else 0,
             "toasts": 1 if self.toasts.isChecked() else 0,
@@ -1477,6 +1494,7 @@ class Launcher(QMainWindow):
             self.update_status("Native build not found. Prepare & Play again.")
             return
         env = os.environ.copy()
+        env["JAIL_MANUAL"] = str(manual_dir(NATIV))
         env.update({"ATIV_DUMP": str(DUMP), "ATIV_PACKS": str(NATIV / "packs"),
                     "ATIV_MAC_TOOLCHAIN": str(TOOLCHAIN),
                     "RECOMP_SETTINGS_SHARED": str(shared_settings_path()),
@@ -1566,18 +1584,10 @@ def main() -> int:
                                               "RECOMP_HEADLESS", "RECOMP_SETTINGS"}:
             os.environ.pop(key, None)
 
-    app = QApplication(sys.argv)
-    app.setApplicationName("Tokyo Ghoul JAIL Recompiled")
-    app.setOrganizationName("JAIL")
-    icon = NATIV / "assets" / "jail" / "icon-512.png"
-    if icon.is_file():
-        app.setWindowIcon(QIcon(str(icon)))
-    app.setFont(QFont("Helvetica Neue" if sys.platform == "darwin" else "Segoe UI", 12))
-    app.setStyleSheet(STYLE)
-    launcher = Launcher()
-    launcher.show()
-    return app.exec()
+    from jail_panel import main as panel_main
+    return panel_main()
 
 
 if __name__ == "__main__":
+    sys.modules["pyqt_launcher"] = sys.modules[__name__]
     raise SystemExit(main())

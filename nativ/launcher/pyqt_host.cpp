@@ -127,10 +127,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 }
 #else
 #include <unistd.h>
+#include <vector>
 #include <limits.h>
 #include <cstdlib>
 #include <string>
-int main(int, char **argv) {
+int main(int argc, char **argv) {
     char file[PATH_MAX]; if (!realpath(argv[0], file)) return 1;
     std::string root(file); root.resize(root.rfind('/'));
     // Linux installs keep the host at <release>/launcher/nativ, unlike the
@@ -147,6 +148,13 @@ int main(int, char **argv) {
     }
     std::string python = root + "/python/bin/python3";
     std::string script = root + "/launcher/pyqt_launcher.py";
-    execl(python.c_str(), python.c_str(), script.c_str(), nullptr); return 1;
+    setenv("PYTHONNOUSERSITE", "1", 1);
+    setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
+    unsetenv("PYTHONHOME");
+    unsetenv("PYTHONPATH");
+    std::vector<char *> args{python.data(), script.data()};
+    for (int i = 1; i < argc; ++i) args.push_back(argv[i]);
+    args.push_back(nullptr);
+    execv(python.c_str(), args.data()); return 1;
 }
 #endif

@@ -11,5 +11,7 @@ void main() {
 	mn += min(mn, min(min(a, c), min(g, i))); mx += max(mx, max(max(a, c), max(g, i)));
 	vec3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, vec3(1e-5)), 0.0, 1.0));
 	vec3 w = amp * (-1.0 / mix(8.0, 5.0, clamp(u.k.x, 0.0, 1.0)));
-	o = vec4(clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0), 1.0);
+	vec3 rgb = u.k.x > 0.0 ? clamp((b*w+d*w+f*w+h*w+e)/(1.0+4.0*w),0.0,1.0) : e;
+    rgb = mix(vec3(lum(rgb)),rgb,u.k.y);
+    o = vec4(clamp((rgb-0.5)*u.k.z+0.5,0.0,1.0),1.0);
 }

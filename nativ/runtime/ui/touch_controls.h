@@ -74,6 +74,38 @@ static inline void osb_layout(OsbLayout *L, float w, float h, float size) {
 	}
 }
 
+/* Android landscape: centre both columns in the usable area. Keep each
+ * cluster on its own row even at the largest size or next to a cutout. */
+static inline void osb_phone_layout(OsbLayout *layout, float x, float y, float w, float h, float size) {
+    const float u = osb_minf(w / 10.f, h * osb_minf(.105f, .095f * osb_maxf(.75f, size)));
+    const float inset = osb_minf(w * .23f, osb_maxf(h * .204f, 1.72f*u + .047f*h));
+    const float left = x + inset, right = x+w-inset, cy = y+h*.468f;
+    layout->unit = u;
+    OsbCtrl *c = layout->c;
+    for (int side=0; side<2; ++side) {
+        float cx = side ? right : left;
+        c[side?OSB_R:OSB_L] = (OsbCtrl){cx-1.22f*u,y+.093f*h-.44f*u,2.44f*u,.88f*u,0,
+            side?OSB_BIT_R:OSB_BIT_L,side?"R":"L"};
+        c[side?OSB_START:OSB_SELECT] = (OsbCtrl){cx-1.22f*u,y+.218f*h-.37f*u,2.44f*u,.74f*u,0,
+            side?OSB_BIT_START:OSB_BIT_SELECT,side?"Start":"Select"};
+        c[side?OSB_RSTICK:OSB_LSTICK] = (OsbCtrl){cx-1.31f*u,y+.815f*h-1.31f*u,2.62f*u,2.62f*u,1,0,""};
+    }
+    c[OSB_DPAD] = (OsbCtrl){left-1.62f*u,cy-1.62f*u,3.24f*u,3.24f*u,0,0,""};
+    const float l = right-.5f*u, top = cy-.5f*u, step = 1.18f*u;
+    c[OSB_TRIANGLE]=(OsbCtrl){l,top-step,u,u,1,OSB_BIT_TRIANGLE,"Triangle"};
+    c[OSB_CROSS]=(OsbCtrl){l,top+step,u,u,1,OSB_BIT_CROSS,"Cross"};
+    c[OSB_SQUARE]=(OsbCtrl){l-step,top,u,u,1,OSB_BIT_SQUARE,"Square"};
+    c[OSB_CIRCLE]=(OsbCtrl){l+step,top,u,u,1,OSB_BIT_CIRCLE,"Circle"};
+}
+
+/* Use the actual target bounds, including the forgiving face-button rim.
+ * The safe area can be asymmetric on phones with a front camera. */
+static inline void osb_picture_span(const OsbLayout *layout, float *left, float *right) {
+    const OsbCtrl *pad=&layout->c[OSB_DPAD];
+    *left=pad->x+pad->w+layout->unit*.20f;
+    *right=layout->c[OSB_SQUARE].x-layout->unit*.30f;
+}
+
 static inline int osb_inside(const OsbCtrl *c, float x, float y, float grow) {
 	if (c->round) {
 		const float r = c->w * 0.5f + grow, dx = x - (c->x + c->w * 0.5f), dy = y - (c->y + c->h * 0.5f);
@@ -130,5 +162,11 @@ static inline int osb_mode_parse(const char *s) {
  * landed after the last controller / keyboard input) and no controller is connected (pad: 1 one is) -- a controller in
  * hand plays the game; a touch then is the touch screen, not a reason for buttons on top of the picture */
 static inline int osb_visible(int mode, int touch_last, int pad) { return mode == OSB_ON || (mode == OSB_AUTO && touch_last && !pad); }
+
+/* Phone controls, including side panels, yield to an opened controller.
+ * Keep the saved visibility choice for when the last controller goes away. */
+static inline int osb_phone_visible(int mode, int touch_last, int pad) {
+    return !pad && osb_visible(mode, touch_last, 0);
+}
 
 #endif

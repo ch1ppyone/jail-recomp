@@ -159,6 +159,7 @@ add_library(main SHARED
     ${IMGUI_SOURCES}
     ${LIBATRAC9_SOURCES}
     ${GAME_SOURCES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/hd_webp.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/android_entry.c")
 
 add_dependencies(main jail_generated)
@@ -218,7 +219,7 @@ else()
 endif()
 
 target_link_directories(main PRIVATE "${SDL3_ROOT}/lib")
-target_link_libraries(main PRIVATE SDL3 android log m z dl)
+target_link_libraries(main PRIVATE SDL3 android jnigraphics log m z dl)
 target_link_options(main PRIVATE
     "-Wl,-u,SDL_main"
     "-Wl,-z,max-page-size=16384"

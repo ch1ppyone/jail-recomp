@@ -1670,7 +1670,7 @@ static void seg_row(const SetTarget &t, const char *label, const char *expl, con
 /* (GAME-LANG) the Vita system language games see: Auto (the computer's) or one of the Vita's (game_lang.h) */
 static void game_lang_row(const SetTarget &t) {
 	std::string cur = tget(t, "game_lang", "auto");
-	ui::row("Game language", "The language a game sees as the Vita's system language: most games show their text, and many their voices, in it. "
+	ui::row("Vita system language", "The language a game sees as the Vita's system language: most games show their text, and many their voices, in it. "
 	        "Auto: your computer's language (English when the Vita has no such language). A game with a single language keeps it. "
 	        "Applies the next time a game starts.", cur == "auto" ? "default" : nullptr);
 	ImGui::PushID("game_lang");
@@ -2229,7 +2229,7 @@ static const char *setting_name(const std::string &k) {
 		{"hud_layout", "HUD"}, {"aspect", "Picture fit"}, {"frame_rate", "Frame rate"}, {"post_aa", "Anti-aliasing"}, {"sharpen", "Sharpening"},
 		{"anisotropy", "Texture filtering"}, {"shadow_filter", "Shadow edges"}, {"full_res_world", "Full-resolution world"}, {"ssao", "Ambient occlusion"},
 		{"ssao_strength", "Occlusion strength"}, {"osd", "On-screen stats"}, {"input_mode", "Play with"}, {"mouse_look", "Mouse look"}, {"raw_look", "Mouse aim"},
-		{"mouse_sens", "Mouse sensitivity"}, {"mouse_invert", "Invert vertical look"}, {"shoulder_buttons", "L and R buttons"}, {"volume", "Volume"}, {"game_lang", "Game language"}, {"online_id", "Online name"}, {"online", "Play online"}, {"gyro", "Gyro"},
+		{"mouse_sens", "Mouse sensitivity"}, {"mouse_invert", "Invert vertical look"}, {"shoulder_buttons", "L and R buttons"}, {"volume", "Volume"}, {"game_lang", "Vita system language"}, {"online_id", "Online name"}, {"online", "Play online"}, {"gyro", "Gyro"},
 		{"gyro_sens", "Gyro sensitivity"}, {"camera", "Rear camera"}, {"stick_l_sens", "Left stick sensitivity"}, {"stick_l_dead", "Left stick dead zone"},
 		{"stick_r_sens", "Right stick sensitivity"}, {"stick_r_dead", "Right stick dead zone"}};
 	for (auto &n : names) if (k == n.first) return n.second;

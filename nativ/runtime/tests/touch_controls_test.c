@@ -35,7 +35,49 @@ static void layout_checks(float w, float h, float size) {
 /* the rule of UI-01n, as it was (no pad argument): the fail-before of UI-02e */
 static int osb_visible_ui01n(int mode, int touch_last) { return mode == OSB_ON || (mode == OSB_AUTO && touch_last); }
 
+static void phone_checks(void) {
+    const float displays[][2]={{1280,720},{1600,900},{2400,1080},{2856,1280},{2048,1536},{960,544},{320,480}};
+    const float scales[]={.75f,.85f,1.f,1.1f,1.5f};
+    for (unsigned d=0;d<sizeof displays/sizeof *displays;d++) {
+        float w=displays[d][0]-82, h=displays[d][1]-30;
+        for(unsigned k=0;k<sizeof scales/sizeof *scales;k++) {
+            OsbLayout a;
+            osb_phone_layout(&a,64,5,w,h,scales[k]);
+            for(int i=0;i<OSB_N;i++) {
+                const OsbCtrl *c=&a.c[i];
+                CHECK(c->x>64 && c->x+c->w<64+w && c->y>5 && c->y+c->h<5+h);
+                CHECK(osb_hit(&a,cxof(c),cyof(c))==i);
+                for(int j=0;j<i;j++) {
+                    OsbCtrl padded=*c;
+                    const float gap=a.unit*.12f;
+                    padded.x-=gap; padded.y-=gap; padded.w+=2*gap; padded.h+=2*gap;
+                    CHECK(!overlap(&padded,&a.c[j]));
+                }
+            }
+            float left,right;
+            osb_picture_span(&a,&left,&right);
+            CHECK(right>left);
+            for (int i=0;i<OSB_N;i++) {
+                OsbCtrl *c=&a.c[i];
+                CHECK(c->x+c->w<left || c->x>right);
+            }
+            CHECK(osb_hit(&a,64+w/2,5+h/2)==-1);
+            CHECK(osb_hit(&a,64+w/2,5+.89f*h)==-1);
+            CHECK(osb_hit(&a,cxof(&a.c[OSB_CROSS]),a.c[OSB_RSTICK].y+1)==OSB_RSTICK);
+        }
+    }
+}
+
 int main(void) {
+    phone_checks();
+    for (int touched=0; touched<=1; ++touched) {
+        CHECK(osb_phone_visible(OSB_ON,touched,0));
+        CHECK(!osb_phone_visible(OSB_ON,touched,1));
+        CHECK(!osb_phone_visible(OSB_AUTO,touched,1));
+        CHECK(osb_phone_visible(OSB_AUTO,touched,0)==touched);
+        CHECK(!osb_phone_visible(OSB_OFF,touched,0));
+        CHECK(!osb_phone_visible(OSB_OFF,touched,1));
+    }
 	CHECK(OSB_BIT_CROSS == 0x4000 && OSB_BIT_START == 0x8 && OSB_BIT_L == 0x100 && OSB_BIT_UP == 0x10);   /* (sceCtrl's values) */
 	const float sizes[][2] = {{1280, 800}, {1280, 720}, {1920, 1080}, {960, 544}, {640, 400}, {2560, 1600}, {800, 1280}};
 	for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++)

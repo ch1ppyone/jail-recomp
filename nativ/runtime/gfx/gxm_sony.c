@@ -881,7 +881,29 @@ static void o_transfer_fill(Cpu *c) {
 /* sceGxmDisplayQueueAddEntry: the game's frame is done, on the thread that drew it (the flip itself lands later, on the
  * display queue's thread: gfx_present) -- the motion vectors' frame boundary (gfx_gpu.c mv_frame_end) */
 static void o_display_queue(Cpu *c) { (void)c; gfx_frame_queued(); }
+#ifdef RECOMP_JAIL_TEXT
+/* PCSG00615, fn_8109ce12. After initialising the destination texture the CPU
+ * reads the current 1024-pitch display surface via fn_8126e264. First the
+ * scene is copied to RGBA, then a reduced draw is packed into the RGB565 slot. */
+static void o_jail_photo(Cpu *c) {
+	const uint32_t sp = c->r[13], height = RD32(sp);
+	if (!((A3 == 960 && height == 544 && A2 == 0x0c000000) ||
+	      (A3 == 192 && height == 71 && A2 == 0x05001000))) return;
+	/* Use the game's current buffer, not the last one presented on the
+	 * display thread. The two can be a frame apart. */
+	const uint32_t ctx = RD32(sp + 0x24);
+	if (!ctx || ctx > UINT32_MAX - 0x10490c) return;
+	const uint32_t index = RD32(ctx + 0x104908);
+	if (index >= 3) return;
+	const uint32_t src = RD32(ctx + 0x50 + 4 * index);
+	const uint32_t bytes = 1024 * height * 4;
+	if (src && src <= UINT32_MAX - bytes) gfx_guest_reading(src, bytes);
+}
+#endif
 static const HleEntry observers[] = {
+#ifdef RECOMP_JAIL_TEXT
+	{"sceGxmTextureInitLinear", o_jail_photo},
+#endif
 	{"sceGxmFinish", o_finish}, {"sceGxmShaderPatcherRegisterProgram", o_register_program},
 	{"sceGxmDraw", o_draw}, {"sceGxmDrawInstanced", o_draw_instanced}, {"sceGxmDrawPrecomputed", o_draw_precomputed},
 	{"sceGxmBeginScene", o_begin_scene}, {"sceGxmBeginSceneEx", o_begin_scene_ex}, {"sceGxmSetRegionClip", o_set_region_clip}, {"sceGxmEndScene", o_end_scene},

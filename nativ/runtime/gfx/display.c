@@ -20,6 +20,7 @@
 #include "gfx.h"
 #include "metrics.h"
 #include "settings.h"
+#include "jail_display.h"
 #include "input_rec.h"
 #include "events.h"
 #include "frame_rates.h"   /* the frame-rate rules (runtime/ui/frame_rates.h): allowed rates, the 120 Hz grid */
@@ -204,7 +205,9 @@ static void h_set_frame_buf(Cpu *c) {
 	 * (headless runs and the gate pace as before); RECOMP_PRESENT_AT_VBLANK=0|1 overrides. */
 	{ static int at_vb = -1; if (at_vb < 0) { extern int window_active(void); const char *e = getenv("RECOMP_PRESENT_AT_VBLANK"); at_vb = e && *e ? atoi(e) != 0 : window_active(); }
 	  uint32_t hold = swap_seen ? swap_seen : 1; swap_seen = 0;
-	  if (at_vb) { uint64_t edge = vb_setbuf + 1; if (present_edge && present_edge + hold > edge) edge = present_edge + hold; vb_sleep_to_edge(edge); present_edge = edge; }
+	  /* JAIL waits for VblankStart immediately after the flip. Sleeping here as
+       well consumes two refreshes. Leave the guest wait and its clock intact. */
+      if (at_vb && !(jail_display() && frame_rate() >= 60)) { uint64_t edge = vb_setbuf + 1; if (present_edge && present_edge + hold > edge) edge = present_edge + hold; vb_sleep_to_edge(edge); present_edge = edge; }
 	  static int ptrace = -1; if (ptrace < 0) ptrace = getenv("RECOMP_PRESENT_TRACE") != 0;   /* RECOMP_PRESENT_TRACE=1: each present's distance from the one before (the cadence the window gets) */
 	  static uint64_t plast; uint64_t pnow = raw_us(); if (ptrace && plast) fprintf(stderr, "    present: +%.1f ms (set +%.1f ms)\n", (pnow - plast) / 1e3, hitch_dur / 1e3); plast = pnow; }
 	int b = sched_block_begin();   /* presenting is the display hardware's work: no run slot meanwhile (RECOMP_SCHED) */
@@ -229,16 +232,22 @@ static uint64_t vblank0, vb_e0;   /* the time of edge vb_e0 (0: the grid not sta
 static uint64_t vb_period = 16667;
 static int vb_grid_rate = 60;     /* the grid's edges a second */
 static pthread_mutex_t vb_grid_m = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t grid_count(uint64_t elapsed) {
+    return jail_display()?jail_edges_at(elapsed,vb_grid_rate):elapsed/vb_period;
+}
+static uint64_t grid_duration(uint64_t edges) {
+    return jail_display()?jail_edge_us(edges,vb_grid_rate):edges*vb_period;
+}
 static uint64_t wall_edges(void) {   /* edges since the first wait */
 	pthread_mutex_lock(&vb_grid_m);
 	uint64_t t = now_us(); if (!vblank0) vblank0 = t;
-	uint64_t e = vb_e0 + (t - vblank0) / vb_period;
+	uint64_t e = vb_e0 + grid_count(t - vblank0);
 	pthread_mutex_unlock(&vb_grid_m);
 	return e;
 }
 static uint64_t vb_edge_time(uint64_t e) {   /* when edge e is on the wall (now_us) */
 	pthread_mutex_lock(&vb_grid_m);
-	uint64_t at = vblank0 + (e > vb_e0 ? (e - vb_e0) * vb_period : 0);
+	uint64_t at = vblank0 + (e > vb_e0 ? grid_duration(e - vb_e0) : 0);
 	pthread_mutex_unlock(&vb_grid_m);
 	return at;
 }
@@ -246,7 +255,7 @@ static void vb_grid_follow(int rate) {   /* once a presented frame: the grid at 
 	const uint64_t p = fr_grid_period_us(rate);
 	pthread_mutex_lock(&vb_grid_m);
 	if (p != vb_period) {
-		if (vblank0) { uint64_t t = now_us(), e = vb_e0 + (t - vblank0) / vb_period; vblank0 += (e - vb_e0) * vb_period; vb_e0 = e; }
+		if (vblank0) { uint64_t t = now_us(), e = vb_e0 + grid_count(t - vblank0); vblank0 += grid_duration(e - vb_e0); vb_e0 = e; }
 		vb_period = p; vb_grid_rate = fr_grid_hz(rate);
 		static int k; if (k++ < 8) fprintf(stderr, "    vblank grid: %d Hz from frame %llu (frame rate %d)\n", vb_grid_rate, (unsigned long long)frames, rate);
 	}
@@ -356,6 +365,10 @@ static int forced_rate = -1;   /* display_force_frame_rate: a capture's switch (
 void display_force_frame_rate(int fr) { forced_rate = fr; }
 static int fr_allowed_now(void) { static int m = -1; if (m < 0) m = fr_allowed(getenv("RECOMP_FRAME_RATES")); return m; }
 int display_frame_rates_allowed(void) { return fr_allowed_now(); }   /* (overlay.cpp: the rows it offers) */
+static int requested_rate(int value,int allowed) {
+    if(jail_display() && value>=120)return value>=144?144:120;
+    return fr_effective(value,allowed);
+}
 static int frame_rate(void) {
 	if (forced_rate >= 0) return fr_effective(forced_rate, FR_30 | FR_60 | FR_120);
 	const int allowed = fr_allowed_now();
@@ -367,7 +380,7 @@ static int frame_rate(void) {
 	if (at) {
 		int r = 30;
 		for (const char *q = at; *q; ) { unsigned long f = strtoul(q, (char **)&q, 10); int v = 30; if (*q == ':') v = (int)strtol(q + 1, (char **)&q, 10); if (frames >= f) r = v; if (*q == ',') q++; else break; }
-		return fr_effective(r, allowed);
+		return requested_rate(r, allowed);
 	}
 	/* RECOMP_FRAME_RATE_FROM=n: 60 from presented frame n on (a recorded session plays its frame-keyed
 	 * input at 30 into a level, then the measurement runs at 60) */
@@ -378,7 +391,7 @@ static int frame_rate(void) {
 	static long until = -2;
 	if (until == -2) { const char *e = getenv("RECOMP_FRAME_RATE_UNTIL"); until = e && *e ? atol(e) : -1; }
 	if (until >= 0) return frames < (uint64_t)until ? fr_effective(60, allowed) : 30;
-	int r = fr_effective(env >= 0 ? env : settings_int("frame_rate", 30), allowed);
+	int r = requested_rate(env >= 0 ? env : settings_int("frame_rate", jail_display() ? 60 : 30), allowed);
 	/* RECOMP_MOVIE_30=1 (a pack's): 30 fps while a movie plays (a picture decoded within the last 15 presented frames).
 	 * The movies are 30 fps themselves; what a game times to them in its own updates (Persona 4 Dancing's anime
 	 * cutscenes: their event-script subtitles, one script frame an update) keeps its time */
@@ -386,7 +399,7 @@ static int frame_rate(void) {
 	if (r > 30 && movie30) { extern uint64_t video_last_picture_frame; if (video_last_picture_frame && frames < video_last_picture_frame + 15) return 30; }
 	return r;
 }
-int display_frame_rate(void) { return frame_rate(); }   /* 30 | 60 | 120 */
+int display_frame_rate(void) { return frame_rate(); }   /* 30 | 60 | 120 | JAIL 144 */
 int display_frame_rate_60(void) { return frame_rate() >= 60; }   /* above 30 (hooks.c: the frame-time hooks on) */
 float display_frame_dt(void) { uint64_t e = __atomic_load_n(clock_fixed() ? &frame_edges_g : &frame_edges, __ATOMIC_RELAXED); return fr_frame_dt(e, vb_grid_rate); }   /* 1/60..1/30 s, 1/120.. at 120 (hooks.c: a game's fixed 1/30 steps above 30 fps) */
 static uint32_t swap_interval(uint32_t n) { return fr_swap_interval(n, frame_rate()); }

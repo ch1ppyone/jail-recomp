@@ -65,21 +65,19 @@ fi
 # the launcher, cross-built with the developer's toolchain, at the top of the folder
 mkdir -p "$OUT/launcher"
 cp "$ROOT/../src/launcher/pyqt_launcher.py" "$OUT/launcher/pyqt_launcher.py"
- # Use the same JAIL artwork as the macOS app, not the Android launcher art.
-ICON="$ROOT/assets/jail/icon-macos-512.png"
+cp "$ROOT/../src/launcher/hybrid_hd.py" "$OUT/launcher/"
+cp "$ROOT/../src/launcher/manual_reader.py" "$OUT/launcher/manual_reader.py"
+cp "$ROOT/../src/launcher/save_history.py" "$OUT/launcher/save_history.py"
+cp "$ROOT/../src/launcher/launcher_i18n.py" "$OUT/launcher/launcher_i18n.py"
+cp "$ROOT/../src/launcher/jail_panel.py" "$OUT/launcher/jail_panel.py"
+mkdir -p "$OUT/assets/jail/manual"
+cp "$ROOT/assets/jail/kaneki-banner.png" "$OUT/assets/jail/kaneki-banner.png"
+cp "$ROOT/assets/jail/kaneki-source.png" "$OUT/assets/jail/kaneki-source.png"
+cp -R "$ROOT/assets/jail/manual/." "$OUT/assets/jail/manual/"
+ICON="$ROOT/assets/jail/jail.ico"
 if [[ -f "$ICON" ]]; then
-  "$PYX" - "$ICON" "$OUT/launcher/jail.ico" <<'PY'
-import struct, sys
-# Keep the source PNG as a PNG-compressed ICO image. This needs no Pillow and
-# is supported by Windows Vista and later (the release target is Windows 10+).
-data = open(sys.argv[1], "rb").read()
-if data[:8] != b"\x89PNG\r\n\x1a\n": raise SystemExit("icon is not PNG")
-w, h = struct.unpack(">II", data[16:24])
-size = 0 if w >= 256 else w
-header = struct.pack("<HHH", 0, 1, 1)
-entry = struct.pack("<BBBBHHII", size, 0 if h >= 256 else h, 0, 0, 1, 32, len(data), 22)
-open(sys.argv[2], "wb").write(header + entry + data)
-PY
+  cp "$ICON" "$OUT/launcher/jail.ico"
+  cp "$ICON" "$OUT/assets/jail/jail.ico"
   printf '1 ICON "%s"\n' "$OUT/launcher/jail.ico" > "$OUT/launcher/jail.rc"
   "$WT/llvm-mingw/bin/x86_64-w64-mingw32-windres" "$OUT/launcher/jail.rc" -O coff -o "$OUT/launcher/jail_res.o"
   RES="$OUT/launcher/jail_res.o"

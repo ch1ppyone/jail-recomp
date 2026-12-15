@@ -4,7 +4,7 @@
 
 Nativ's `add` accepts a folder only if it can see `eboot.bin.elf` (its
 convention for "the main program as a plain ELF"). A dump produced by a tool
-that decrypted the SELF on-console (Vitamin, FAGDec, some translation patches)
+that decrypted the SELF on-console (Vitamin, FAGDec, some file replacements)
 has `eboot.bin` itself as a plain ELF instead. The bytes are identical; only
 the name differs. This writes the `<name>.elf` siblings Nativ looks for, as
 hard links (no extra space, no copy of the original).

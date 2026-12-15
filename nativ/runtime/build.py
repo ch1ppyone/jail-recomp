@@ -289,14 +289,14 @@ def main(argv):
     if WIN: LIBS = ["-L" + os.path.join(WT, "zlib", "lib"), "-lz", "-lpthread", "-lwinmm", "-lws2_32", "-static", "-Wl,--error-limit=0"]   # (ws2_32: net.c's sockets)   # Windows: libc++, libunwind and winpthreads linked in -- only SDL3.dll ships beside the .exe
     # the game's RUN_ENV as the binary's defaults (vitarecomp build exports it; runtime/core/main.c builtin_env): no quotes or backslashes in it
     ENVDEF = [f'-DRECOMP_BUILTIN_ENV="{ENV["RECOMP_RUN_ENV"]}"'] if ENV.get("RECOMP_RUN_ENV") else []
-    # the window's icon (window.c): the repository's assets/brand PNG, macOS's drawn on its own inset grid
-    icon = os.path.join(ROOT, "assets", "brand", "png", "icon-" + ("macos-512" if DARWIN else "256") + ".png")
+    # SDL window and standalone game executable artwork.
+    icon = os.path.join(ROOT, "assets", "jail", "icon-" + ("macos-512" if DARWIN and not WIN else "256") + ".png")
     if not WIN and os.path.isfile(icon): ENVDEF.append(f'-DRECOMP_ICON="{icon}"')
     # the guest addresses the game's hooks use for this build of it (vitarecomp: the pack's GAME_ADDRS; hooks.c game_addr)
     if ENV.get("RECOMP_GAME_ADDRS"): ENVDEF.append(f'-DRECOMP_GAME_ADDRS="{ENV["RECOMP_GAME_ADDRS"]}"')
     host = [part(f) for f in (
         "main gaps hle modload libc events io sysmem apputil trophy imedlg fios psarc gxp_index kernel gpu video display input_rec gesture gxm_sony usse usse_spirv gfx_soft gfx_gpu "
-        "gfx_dispatch gfx_coverage gfx_capture guestwatch metrics settings hooks motion pad_bind window ui_text gpulock ngs audiodec stallprof waitstats memscan jpeg camera smart post "
+        "gfx_dispatch jail_text jail_audio gfx_coverage gfx_capture guestwatch metrics settings hooks motion pad_bind window ui_text gpulock ngs audiodec stallprof waitstats memscan jpeg camera smart post "
         "ssao texpack fsr/fsr net net_offline netinfo np http sha1 ssl_local online/m2_server online/m2_wire online/m2_rooms online/m2_proxy online/discovery online/basic_msg online/stun online/overlay online/dht online/upnp online/aes128 online/status online/crypto").split()]
     # the game's own host code (vitarecomp: every .c in packs/<title>/), in this game's build alone
     host += [f for f in (ENV.get("RECOMP_PACK_SOURCES") or "").split(os.pathsep) if f]
@@ -307,7 +307,7 @@ def main(argv):
     # with other defaults (BUILD_EXTRA_ENV) never overwrites the play build's
     lists = EXTRA + SPIRV_CROSS + AVCODEC + CURL
     hsrcs = PLATFORM + host + [a for a in lists if a.endswith((".c", ".m")) and os.path.isfile(a)]
-    hcflags, lwords, k = FLAGS + ENVDEF + ["-Wall"] + sdl_cflags, [], 0
+    hcflags, lwords, k = FLAGS + ENVDEF + ["-Wall", "-DRECOMP_JAIL_TEXT"] + sdl_cflags, [], 0
     while k < len(lists):   # the libraries' words: compile flags (-D, -I ...) and link words, each in their order
         a = lists[k]
         if a in ("-I", "-D", "-isystem", "-include"): hcflags += lists[k:k + 2]; k += 2; continue
@@ -338,6 +338,16 @@ def main(argv):
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex: failed = [f for f in ex.map(compile_one, work) if f]
     if failed: die("build: " + ", ".join(os.path.basename(f) for f in failed) + " did not compile")
     objs = sorted(glob.glob(os.path.join(glob.escape(OBJ), "*.o"))) + sorted(glob.glob(os.path.join(glob.escape(IMGUIOBJ), "*.o")))
+    if WIN:
+        ico = os.path.join(ROOT, "assets", "jail", "jail.ico")
+        if os.path.isfile(ico):
+            rc = os.path.join(HOSTOBJ, "jail.rc")
+            resource = os.path.join(HOSTOBJ, "jail_res.o")
+            with open(rc, "w", encoding="utf-8") as out:
+                out.write('1 ICON "' + os.path.abspath(ico).replace(os.sep, "/") + '"\n')
+            windres = os.path.join(WT, "llvm-mingw", "bin", "x86_64-w64-mingw32-windres" + exe)
+            subprocess.run([windres, rc, "-O", "coff", "-o", resource], check=True)
+            hobjs.append(resource)
     # (Linux links libm/pthread explicitly; zlib: PSARC archives) -- objects only: the code generation flags a link
     # needs (RECOMP_CFLAGS' -flto) and the libraries' link words
     link = [CC] + CPUFLAGS + extra + ["-w"] + hobjs + lwords + objs + sdl_libs + CXXLIB + LIBS + ["-o", OUT]
