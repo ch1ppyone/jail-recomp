@@ -1,0 +1,26 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Tokyo Ghoul: Jail",
+  "system": "PS Vita",
+  "type": "recomp",
+  "original": {
+    "region": "Japan",
+    "revision": "1.00",
+    "serial": "PCSG00615"
+  },
+  "status": "released",
+  "targets": [
+    "Windows",
+    "Linux",
+    "macOS",
+    "Android"
+  ],
+  "approach": "Static recompilation",
+  "maintainers": [
+    {
+      "name": "ch1ppyone",
+      "link": "https://github.com/ch1ppyone"
+    }
+  ],
+  "notes": "Requires the Japanese game, matching licence and Vita firmware. Linux support is experimental."
+}
