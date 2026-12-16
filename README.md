@@ -9,10 +9,11 @@
 [![Release](https://img.shields.io/badge/release-v0.1.4-b71b38?style=flat-square&logo=github)](https://github.com/ch1ppyone/jail-recomp/releases/tag/v0.1.4)
 [![Hybrid HD](https://img.shields.io/badge/Hybrid_HD-4%C3%97-12689a?style=flat-square)](#hybrid-hd)
 ![Title ID](https://img.shields.io/badge/PCSG00615-Japan_1.00-343943?style=flat-square)
+[![AI-assisted](https://img.shields.io/badge/AI--assisted-7950f2?style=flat-square)](#ai-usage--contribution-policy)
 
 <sub>Unofficial, non-commercial fan project · [Credits and rights](#credits-and-rights)</sub>
 
-[Downloads](#downloads) · [Quick start](#quick-start) · [HD comparison](#hybrid-hd) · [Gallery](#gallery) · [Controls](#controls-and-saves) · [Build guide](docs/BUILD.md)
+[Downloads](#downloads) · [Quick start](#quick-start) · [HD comparison](#hybrid-hd) · [Gallery](#gallery) · [Controls](#controls-and-saves) · [Build guide](docs/BUILD.md) · [AI policy](#ai-usage--contribution-policy)
 
 </div>
 
@@ -124,6 +125,21 @@ When [reporting an issue](https://github.com/ch1ppyone/jail-recomp/issues), incl
 Desktop builds translate the game’s ARMv7 code to C and compile it locally with a Vita-compatible runtime. Android prepares the game on the phone and uses the runtime images included in the APK.
 
 The [build guide](docs/BUILD.md) covers desktop packaging, Android prerequisites and signing. The [runtime documentation](nativ/docs/architecture.md) describes the recompiler and runtime. Game-specific settings live in [the PCSG00615 pack](nativ/packs/PCSG00615/pack.toml).
+
+## AI Usage & Contribution Policy
+
+This project openly embraces AI-assisted development, including reverse engineering, code generation, debugging, optimization, documentation, and tooling.
+
+Both human-written and AI-assisted contributions are welcome, provided they:
+
+- Are properly tested and reviewed.
+- Respect third-party licenses and attribution requirements.
+- Do not redistribute proprietary game code or assets without authorization.
+- Are maintainable and do not introduce unnecessary complexity.
+
+Contributors are responsible for the quality and correctness of their submissions, regardless of the tools used.
+
+**We judge contributions by their quality, functionality, and reliability — not by whether they were written by hand or with AI assistance.**
 
 ## Credits
 
