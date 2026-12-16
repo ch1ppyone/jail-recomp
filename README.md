@@ -18,6 +18,8 @@
 </div>
 
 > **AI-assisted development:** This project was developed with extensive assistance from AI coding tools, including OpenAI Codex.
+>
+> **Experimental project:** This project is an experiment exploring how far AI-assisted reverse engineering, game recompilation, and software development can go.
 
 ## Downloads
 
