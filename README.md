@@ -17,6 +17,8 @@
 
 </div>
 
+> **AI-assisted development:** This project was developed with extensive assistance from AI coding tools, including OpenAI Codex.
+
 ## Downloads
 
 | Platform | Architecture | Download v0.1.4 | Launch |
