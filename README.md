@@ -50,6 +50,8 @@ Back up your [user library](#user-library). Extract the desktop update into a cl
 
 ## Hybrid HD
 
+> **HD Texture Pack Disclosure:** The optional HD texture pack was created using AI-assisted upscaling and image processing of the original game textures. It is an experimental visual enhancement, not a replacement of the original artistic work. All rights to the underlying artwork remain with their respective rights holders. The original textures remain available.
+
 | Original | Hybrid HD 4× |
 | :---: | :---: |
 | [![Original scene](docs/images/scene-original.jpg)](docs/images/scene-original.jpg) | [![Same scene with Hybrid HD](docs/images/scene-hd.jpg)](docs/images/scene-hd.jpg) |
