@@ -29,7 +29,7 @@ for part in core gfx ui media; do
 done
 cp "$ROOT/packs/PCSG00615/shaders.txt" "$OUT/packs/PCSG00615/"
 mkdir -p "$OUT/licenses" "$OUT/sources"
-cp "$H/Linux-Experimental.txt" "$OUT/"
+cp "$H/Linux.txt" "$OUT/"
 cp "$LT"/dl/{SDL3-*.tar.gz,zlib-*.tar.gz,ffmpeg-*.tar.xz} "$OUT/sources/"
 cp "$LT/sdl-src/LICENSE.txt" "$OUT/licenses/SDL3.txt"
 cp "$LT/zlib-src/LICENSE" "$OUT/licenses/zlib.txt"

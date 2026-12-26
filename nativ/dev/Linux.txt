@@ -1,4 +1,4 @@
-Tokyo Ghoul JAIL Recompiled — Linux Experimental (x86-64)
+Tokyo Ghoul JAIL Recompiled — Linux (x86-64)
 
 Extract the whole directory on a Linux filesystem with execution enabled.
 From that directory run the following command.

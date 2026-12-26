@@ -6,8 +6,7 @@
 
 **The Japanese PS Vita visual novel and card RPG, running natively on desktop and Android.**
 
-[![Prerelease](https://img.shields.io/badge/prerelease-v0.1.5--rc2-12689a?style=flat-square&logo=github)](https://github.com/ch1ppyone/jail-recomp/releases/tag/v0.1.5-rc2)
-[![Release](https://img.shields.io/badge/release-v0.1.4-b71b38?style=flat-square&logo=github)](https://github.com/ch1ppyone/jail-recomp/releases/tag/v0.1.4)
+[![Release](https://img.shields.io/badge/release-v0.1.5-b71b38?style=flat-square&logo=github)](https://github.com/ch1ppyone/jail-recomp/releases/tag/v0.1.5)
 [![Hybrid HD](https://img.shields.io/badge/Hybrid_HD-4%C3%97-12689a?style=flat-square)](#hybrid-hd)
 ![Title ID](https://img.shields.io/badge/PCSG00615-Japan_1.00-343943?style=flat-square)
 [![AI-assisted](https://img.shields.io/badge/AI--assisted-7950f2?style=flat-square)](#ai-usage--contribution-policy)
@@ -20,31 +19,22 @@
 
 > **AI-assisted development:** This project was developed with extensive assistance from AI coding tools, including OpenAI Codex.
 >
-> **Experimental project:** This project is an experiment exploring how far AI-assisted reverse engineering, game recompilation, and software development can go.
+> The project explores AI-assisted reverse engineering, recompilation and software development.
 
 ## Downloads
 
-**[v0.1.5-rc2](https://github.com/ch1ppyone/jail-recomp/releases/tag/v0.1.5-rc2) · Prerelease**
+**[v0.1.5](https://github.com/ch1ppyone/jail-recomp/releases/tag/v0.1.5)**
 
 Choose your platform, install your Japanese game once and pick a [game language](#game-languages). For an original PS Vita, go straight to the [offline patcher](#ps-vita).
 
 | Platform | Download | First launch |
 | --- | --- | --- |
-| **macOS** · Apple Silicon | [DMG · 238 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-mac.dmg) | Drag the app into Applications. Install Apple's Command Line Tools with `xcode-select --install`. |
-| **Windows** · x64 | [ZIP · 470 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-windows.zip) | Extract the whole folder and open `Tokyo Ghoul JAIL.exe`. |
-| **Linux** · x86-64, experimental | [tar.gz · 428 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-linux-x86_64.tar.gz) | Extract and run `./"Tokyo Ghoul JAIL"`. See the [Linux notes](nativ/dev/Linux-Experimental.txt). |
-| **Android** · arm64-v8a | [Signed APK · 17.6 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-android-arm64.apk) | Install the APK on a Vulkan-capable device. |
+| **macOS** · Apple Silicon | [DMG · 234 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5/JAIL-v0.1.5-mac.dmg) | Drag the app into Applications. Install Apple's Command Line Tools with `xcode-select --install`. |
+| **Windows** · x64 | [ZIP · 437 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5/JAIL-v0.1.5-windows.zip) | Extract the whole folder and open `Tokyo Ghoul JAIL.exe`. |
+| **Linux** · x86-64 | [tar.gz · 428 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5/JAIL-v0.1.5-linux-x86_64.tar.gz) | Extract and run `./"Tokyo Ghoul JAIL"`. See the [Linux notes](nativ/dev/Linux.txt). |
+| **Android** · arm64-v8a | [Signed APK · 17.6 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5/JAIL-v0.1.5-android-arm64.apk) | Install the APK on a Vulkan-capable device. |
 
-[SHA-256 checksums](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/SHA256SUMS) · [Release notes](RELEASE_NOTES-v0.1.5.md) · [Language packs](https://github.com/ch1ppyone/jail-recomp/releases/tag/languages-v2) · [Hybrid HD 4× · 654 MB](#hybrid-hd) · [All versions](https://github.com/ch1ppyone/jail-recomp/releases)
-
-<details>
-<summary><b>Stable release · v0.1.4</b></summary>
-
-[macOS](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.4/JAIL-v0.1.4-mac.dmg) · [Windows](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.4/JAIL-v0.1.4-windows.zip) · [Linux](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.4/JAIL-v0.1.4-linux-x86_64.tar.gz) · [Android](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.4/JAIL-v0.1.4-android-arm64.apk) · [Checksums](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.4/SHA256SUMS) · [Release notes](RELEASE_NOTES-v0.1.4.md)
-
-Use v0.1.5-rc2 for the nine optional localizations and desktop PS Vita export.
-
-</details>
+[SHA-256 checksums](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5/SHA256SUMS) · [Release notes](RELEASE_NOTES-v0.1.5.md) · [Language packs](https://github.com/ch1ppyone/jail-recomp/releases/tag/languages-v2) · [Hybrid HD 4× · 654 MB](#hybrid-hd) · [All versions](https://github.com/ch1ppyone/jail-recomp/releases)
 
 ## Quick start
 
@@ -55,18 +45,18 @@ Use v0.1.5-rc2 for the nine optional localizations and desktop PS Vita export.
 2. On desktop, open **Installation**, choose the files and select **Install game**. The first build can take several minutes. Later launches reuse the native executable. On Android, follow the file picker prompts and wait for installation to finish.
 3. Start in Japanese or [install a localization](#game-languages), then select **Play**. Desktop presets include **Classic** for the original resolution and **HD** for 2× rendering. The optional texture pack works independently of render scale.
 
-**Updating an existing installation** · Back up your [user library](#user-library). On desktop, install the new app or extract the archive to a clean folder. Keep your library and choose **Installation → Rebuild game** once. On Android, install the signed APK over v0.1.4. Both versions use the same signing certificate. Uninstalling the app can remove local data.
+**Updating an existing installation** · Close the game and back up your [user library](#user-library). On desktop, install the new app or extract the archive to a clean folder. Keep your library and choose **Installation → Rebuild game** once. On Android, install the signed APK over your existing version. The signing certificate is unchanged. Uninstalling the app can remove local data.
 
 ## Game languages
 
-Japanese is included. Each optional localization covers game text and menus. Voices, movies, TV news and street signs retain the Japanese originals. The desktop launcher has its own interface language.
+Japanese is included. Each optional localization covers game text and menus. Voices, movies, TV news and street signs retain the Japanese originals. The six Latin-script editions use expanded labels in menus, prompts and tutorials. Small status cells use icons. The desktop launcher has its own interface language.
 
 | Platform | Download in the app | Install offline |
 | --- | --- | --- |
 | **Desktop** | Open **Audio and text → Game language**, select a language and click **Download language pack**. | Choose **Install ZIP** and select the matching archive below. |
 | **Android** | After installing the game, tap **Game language**, choose a language and tap **Download**. Allow **180 MB** free for each installation. | Tap **Import ZIP** and select the same archive used on desktop. |
 
-Leave the ZIP compressed. The app verifies the archive and builds localized files from your installation. Your Japanese files stay intact. To switch back, choose **日本語**. Changing languages takes effect on the next launch and requires no rebuild. On desktop, **F10 → Dialogue → Game language** also sets the language for the next launch. Use the launcher to install missing packs.
+If you have an older language pack, install the matching v2 pack once. Leave the ZIP compressed. The app verifies the archive and builds localized files from your installation. Your Japanese files stay intact. To switch back, choose **日本語**. Changing languages takes effect on the next launch and requires no rebuild. On desktop, **F10 → Dialogue → Game language** also sets the language for the next launch. Use the launcher to install missing packs.
 
 **Offline downloads** · [All nine ZIPs](https://github.com/ch1ppyone/jail-recomp/releases/tag/languages-v2) · [SHA-256 checksums](https://github.com/ch1ppyone/jail-recomp/releases/download/languages-v2/SHA256SUMS)
 
@@ -82,7 +72,7 @@ Use one of these methods to make a rePatch ZIP for your copy of **PCSG00615 v1.0
 
 - **Offline patcher** · Extract the kit and keep `Start.html` beside `Guide.pdf`. Open `Start.html` in a recent desktop version of Chrome or Edge. Choose a language and a folder containing the readable, decrypted Japanese files. The patcher finds `USRDIR` automatically. Select **Build patch** and **Save ZIP**.
 - **Update an older patch** · In the offline patcher, select an unmodified R1 or Russian R7 ZIP. It detects the language and can update that same language without the game folder.
-- **Desktop export** · Install your localization in the RC2 launcher and select **Audio and text → Game language → Export for PS Vita**. Save the verified ZIP. Android uses the desktop language packs and has no Vita export button.
+- **Desktop export** · Install your localization in the desktop launcher and select **Audio and text → Game language → Export for PS Vita**. Save the verified ZIP. Android uses the desktop language packs and has no Vita export button.
 
 Close the game, back up your saves and move the previous patch to a safe place. With rePatch enabled, extract the generated ZIP and copy `rePatch/PCSG00615` to `ux0:rePatch/PCSG00615`. Use one language at a time. To restore Japanese, move only that title's patch folder out of rePatch. The desktop language ZIP is an input for the launcher and cannot be copied directly to the console.
 
@@ -140,12 +130,13 @@ To remove the pack, disable it and close the game. On desktop, move `JAIL-Hybrid
 | Desktop shortcut | Action |
 | --- | --- |
 | **F10** | Open picture, audio and input settings during play |
+| **F3** | Open dialogue history or replay a voiced line from history |
 | **F5** | Back up progress already written to disk |
 | **F9** | Open save history |
 
 Use **Controls** to rebind keys. The desktop launcher also offers **Saves** for managing backups outside the game.
 
-**Desktop RC2** · The game uses its original screens for profile creation, saving and loading. On an ultrawide monitor, select **21:9** or **32:9** in the launcher or with **F10**. The original 16:9 picture stays centered between black bars.
+**Desktop** · The game uses its original screens for profile creation, saving and loading. On an ultrawide monitor, select **21:9** or **32:9** in the launcher or with **F10**. The original 16:9 picture stays centered between black bars.
 
 **Android** · Choose **Over game** or **Side panels**. Connecting a gamepad hides touch controls and expands the game. Disconnecting it restores the previous layout.
 
@@ -168,7 +159,11 @@ Use **Controls** to rebind keys. The desktop launcher also offers **Saves** for 
 | HD verification fails | Use the linked v1 ZIP intact. Check free space and retry. Move an incomplete older pack out of the textures folder before installing again. |
 | Linux window fails to open | Check Vulkan drivers, X11 or XWayland and Qt xcb dependencies. Debian may require `libxcb-cursor0`. |
 
-For RC2, Windows and Linux passed package and content checks. Native gameplay on these platforms is still unverified for this candidate. An Android emulator accepted the signed update over v0.1.4. Physical Android devices still need gameplay and performance testing.
+### Testing limits
+
+Windows and Linux testing covered archive contents. Native gameplay on Windows and Linux remains unverified for v0.1.5. We verified the signed v0.1.5 update on an ARM64 Android emulator and checked that the installation ID stayed the same. A separate Android UI test covered English and Russian imports and switching back to Japanese. Full gameplay and performance on physical Android devices remain unverified.
+
+All nine language packs passed file integrity checks. Full playthroughs of the nine localizations and testing on a physical PS Vita are still pending.
 
 An earlier Linux build was tested on Debian x86-64 under Docker with Xvfb, Openbox and Mesa software Vulkan. The test covered local compilation, launcher navigation with a virtual controller, repeat startup and a Japanese story scene at 1280×800. Steam Deck hardware, sound, suspend and performance still need testing.
 

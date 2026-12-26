@@ -18,11 +18,11 @@ From the repository root, run `./JAIL-PyQt.command` and select your files in Ins
 From `nativ/`, after building the platform toolchains:
 
 ```sh
-./dev/release.sh v0.1.5-rc2 mac windows
+./dev/release.sh v0.1.5 mac windows
 ```
 
 The script writes packages and `SHA256SUMS` to `nativ/build/release/<tag>/`.
-Windows is included in the desktop release. To build the separate experimental
+Windows is included in the desktop release. To build the separate
 Linux archive on x86-64 Linux, run these commands from `nativ/` with the
 launcher Python environment available.
 
@@ -87,17 +87,17 @@ Override `NATIV_ROOT`, `GAME_RECOMP_DIR`, `SDL3_ROOT` or `FFMPEG_ROOT` if those 
 
 ### Signed Android release
 
-The official package ID is `dev.ch1ppy.jail`. RC2 uses `versionCode 8` and `versionName "0.1.5-rc2"` in `android/app/build.gradle`. An in-place update requires the same signing identity as v0.1.4. Set `JAIL_KEYSTORE_DIR` to the existing release directory containing `keystore.properties` and its referenced keystore. The default is the repository's ignored `data/keystore/` directory. Keep both files out of source control and build artifacts.
+The official package ID is `dev.ch1ppy.jail`. For v0.1.5, check that `android/app/build.gradle` sets `versionName "0.1.5"` and a higher `versionCode` than the previous build. An in-place update requires the same signing identity as v0.1.4. Set `JAIL_KEYSTORE_DIR` to the existing release directory containing `keystore.properties` and its referenced keystore. The default is the repository's ignored `data/keystore/` directory. Keep both files out of source control and build artifacts.
 
 From `android/`, with the existing release configuration available, run the following.
 
 ```sh
 export JAIL_KEYSTORE_DIR="/path/to/existing/release-keystore"
 python3 -B scripts/gen_language_pins.py --check
-scripts/release_apk.sh v0.1.5-rc2
+scripts/release_apk.sh v0.1.5
 ```
 
-The script verifies the signature and stages `JAIL-v0.1.5-rc2-android-arm64.apk` and a checksum under `nativ/build/release/v0.1.5-rc2/`. For a fully cached build you can also export the same variable before running the offline Gradle command.
+The script verifies the signature and stages `JAIL-v0.1.5-android-arm64.apk` and a checksum under `nativ/build/release/v0.1.5/`. For a fully cached build you can also export the same variable before running the offline Gradle command.
 
 Before distributing the update, compare the public certificate with the official [v0.1.4 APK](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.4/JAIL-v0.1.4-android-arm64.apk). With the previous APK in the current directory and Android Build Tools on `PATH`, run both checks.
 

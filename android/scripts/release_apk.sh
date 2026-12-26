@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the signed release APK and stage it with its checksum.
 #
-#   scripts/release_apk.sh v0.1.5-rc2
+#   scripts/release_apk.sh v0.1.5
 #
 # Use JAIL_KEYSTORE_DIR or the ignored data/keystore/ directory.
 set -euo pipefail

@@ -2,14 +2,15 @@
 # Build from a fresh staging directory to exclude user data and stale files.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-name=JAIL-Linux-Experimental-x86_64
+name=JAIL-Linux-x86_64
 dest=${1:-"$PWD"}
 mkdir -p "$dest"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 root=$stage/$name
 bash "$here/linux-install.sh" "$root"
-if find "$root" \( -iname '*.pkg' -o -iname '*.pup' -o -iname '*.img' -o -iname work.bin -o -name game_host -o -name savedata0 -o -name dump \) -print -quit | grep -q .; then
+unexpected=$(find "$root" \( -iname '*.pkg' -o -iname '*.pup' -o -iname '*.img' -o -iname work.bin -o -name game_host -o -name savedata0 -o -name dump \) -print -quit)
+if [[ -n $unexpected ]]; then
   echo "Unexpected game data in staging area" >&2
   exit 1
 fi
