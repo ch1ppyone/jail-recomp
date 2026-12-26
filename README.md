@@ -30,8 +30,8 @@ Choose your platform, install your Japanese game once and pick a [game language]
 
 | Platform | Download | First launch |
 | --- | --- | --- |
-| **macOS** · Apple Silicon | [DMG · 239 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-mac.dmg) | Drag the app into Applications. Install Apple's Command Line Tools with `xcode-select --install`. |
-| **Windows** · x64 | [ZIP · 472 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-windows.zip) | Extract the whole folder and open `Tokyo Ghoul JAIL.exe`. |
+| **macOS** · Apple Silicon | [DMG · 238 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-mac.dmg) | Drag the app into Applications. Install Apple's Command Line Tools with `xcode-select --install`. |
+| **Windows** · x64 | [ZIP · 470 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-windows.zip) | Extract the whole folder and open `Tokyo Ghoul JAIL.exe`. |
 | **Linux** · x86-64, experimental | [tar.gz · 428 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-linux-x86_64.tar.gz) | Extract and run `./"Tokyo Ghoul JAIL"`. See the [Linux notes](nativ/dev/Linux-Experimental.txt). |
 | **Android** · arm64-v8a | [Signed APK · 17.6 MB](https://github.com/ch1ppyone/jail-recomp/releases/download/v0.1.5-rc2/JAIL-v0.1.5-rc2-android-arm64.apk) | Install the APK on a Vulkan-capable device. |
 
