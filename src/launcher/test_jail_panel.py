@@ -1,5 +1,6 @@
 """Run with python -B -m unittest test_jail_panel in this directory."""
 import os
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,24 +85,187 @@ class PanelTest(unittest.TestCase):
 
     def test_launch_passes_menu_language_independently(self):
         w = panel.Panel(self.root)
-        with patch.object(panel.subprocess, "Popen") as start:
+        self.assertEqual(w.game_language.count(), 10)
+        self.assertEqual(w.language_pack(), ("jp", None))
+        self.assertFalse(w.language_download.isEnabled())
+        self.assertFalse(w.language_import.isEnabled())
+        with patch.object(panel.subprocess, "Popen") as start, patch.dict(os.environ, JAIL_LOCALIZATION="stale"):
             for code in ("JP", "EN", "RU"):
                 w.languages[code].click()
                 w.launch()
-                self.assertEqual(start.call_args.kwargs["env"]["JAIL_UI_LANG"], code)
+                env = start.call_args.kwargs["env"]
+                self.assertEqual(env["JAIL_UI_LANG"], code)
+                self.assertEqual(env["JAIL_GAME_LANGUAGES"], "1")
+                self.assertNotIn("JAIL_LOCALIZATION", env)
                 w.timer.stop()
                 w.history.lock.unlock()
                 w.process = None
 
-    def test_old_ultrawide_settings(self):
-        for old in (4,5):
-            self.path.write_text(f"jail_aspect = {old}\n")
+    def test_missing_language_and_unpublished_release(self):
+        (self.root/"app0").mkdir()
+        with patch.multiple(panel.setup, GAME_DIR=self.root, DATA_DIR=self.root), \
+                patch.dict(panel.language_packs.PACKS, en=("english.zip", 10, "a"*64)), \
+                patch.object(panel.subprocess, "Popen") as start, \
+                patch.object(panel.hybrid_hd, "download") as fetch, \
+                patch.object(panel.QMessageBox, "warning") as warn, \
+                patch.object(panel.QMessageBox, "question") as ask:
+            w = panel.Panel(self.root)
+            w.set_language("EN")
+            w.ini.update({"jail_game_language":1})
+            w.reload()
+            self.assertTrue(w.language_import.isEnabled())
+            self.assertEqual(w.language_download.text(), "Download language pack")
+            ask.return_value = panel.QMessageBox.StandardButton.No
+            w.launch()
+            self.assertEqual(w.tabs.currentIndex(), 1)
+            fetch.assert_not_called()
+            ask.return_value = panel.QMessageBox.StandardButton.Yes
+            fetch.side_effect = panel.HTTPError("url", 404, "missing", {}, None)
+            w.launch()
+            self.assertTrue(w.pack_job.wait(3000))
+            self.app.processEvents()
+            self.assertIsNone(w.pack_job)
+            self.assertIn("unavailable on GitHub", warn.call_args.args[2])
+            start.assert_not_called()
+            target = w.language_pack()[1]
+            target.mkdir(parents=True)
+            w.launch()
+            self.assertIn(str(target), warn.call_args.args[2])
+            fetch.assert_called_once()
+            start.assert_not_called()
+
+    def test_language_buttons_at_small_window_size(self):
+        w = panel.Panel(self.root)
+        self.addCleanup(w.close)
+        w.tabs.setCurrentIndex(1)
+        w.show()
+        for code in ("RU", "EN", "JP"):
+            w.languages[code].click()
+            w.resize(800, 570)
+            self.app.processEvents()
+            self.assertLess(w.findChild(panel.Banner).height(), 170)
+            self.assertTrue(w.tabs.tabBar().rect().contains(w.tabs.tabBar().tabRect(w.install.page)))
+            for b in (w.language_download, w.language_import, w.play):
+                self.assertTrue(b.isVisible())
+                self.assertGreaterEqual(b.width(), b.sizeHint().width())
+                self.assertTrue(w.rect().contains(b.mapTo(w, b.rect().bottomRight())))
+            self.assertFalse(w.language_download.geometry().intersects(w.language_import.geometry()))
+
+    def test_offline_language_and_download_before_play(self):
+        source = self.root / "app0"
+        source.mkdir()
+        local = self.root / "de.zip"
+        local.write_bytes(b"pack")
+        target = self.root/"languages"/"de-bbbbbbbbbbbb"
+        def install(code, path, base, dest):
+            self.assertEqual((code, base, dest), ("de", source, target))
+            self.assertEqual(path.read_bytes(), b"pack")
+            for name in panel.language_packs.FILES:
+                file = dest/panel.language_packs.USR/name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"data")
+        with patch.multiple(panel.setup, GAME_DIR=self.root, DATA_DIR=self.root), \
+                patch.dict(panel.language_packs.PACKS, de=(local.name, 4, "b"*64)), \
+                patch.object(panel.language_packs, "install", side_effect=install) as apply, \
+                patch.object(panel.QFileDialog, "getOpenFileName", return_value=(str(local), "")), \
+                patch.object(panel.hybrid_hd, "download", return_value=BytesIO(b"pack")) as fetch, \
+                patch.object(panel.QMessageBox, "question", return_value=panel.QMessageBox.StandardButton.Yes), \
+                patch.object(panel.QMessageBox, "warning") as warn, patch.object(panel.subprocess, "Popen") as start:
+            w = panel.Panel(self.root)
+            w.set_field("jail_game_language", 6)
+            w.language_import.click()
+            self.assertTrue(w.pack_job.wait(3000))
+            self.app.processEvents()
+            warn.assert_not_called()
+            fetch.assert_not_called()
+            apply.assert_called_once_with("de", local, source, target)
+            self.assertFalse(w.language_download.isEnabled())
+            start.assert_not_called()
+            target.rename(target.with_name("old"))
+            w.launch()
+            start.assert_not_called()
+            self.assertTrue(w.pack_job.wait(3000))
+            self.app.processEvents()
+            warn.assert_not_called()
+            fetch.assert_called_once_with("https://github.com/ch1ppyone/jail-recomp/releases/download/languages-v2/de.zip")
+            self.assertEqual(start.call_args.kwargs["env"]["JAIL_LOCALIZATION"], str(target.absolute()))
+            self.assertEqual(w.ini.read()["jail_game_language"], "6")
+            w.timer.stop()
+            w.history.lock.unlock()
+
+    def test_vita_export(self):
+        w = panel.Panel(self.root)
+        self.addCleanup(w.close)
+        w.set_language("EN")
+        w.set_field("jail_game_language", 1)
+        w.tabs.setCurrentIndex(1)
+        w.show()
+        code, overlay = w.language_pack()
+        self.assertTrue(w.vita_export.isHidden())
+        out = self.root / "Vita.zip"
+        with patch.object(panel.language_packs, "installed", return_value=True), \
+                patch.object(panel.QFileDialog, "getSaveFileName", return_value=(str(out), "")), \
+                patch.object(panel.language_packs, "vita_zip", return_value=b"ZIP") as export, \
+                patch.object(panel.QMessageBox, "warning") as warn:
+            w.scan_language()
+            self.assertEqual(w.vita_export.text(), "Export for PS Vita")
+            self.assertTrue(w.vita_export.isVisible())
+            self.assertTrue(w.language_import.isHidden())
+            w.vita_export.click()
+            self.assertTrue(w.pack_job.wait(3000))
+            self.app.processEvents()
+            export.assert_called_once_with(code, overlay, panel.setup.GAME_DIR/"app0")
+            self.assertEqual(out.read_bytes(), b"ZIP")
+            export.side_effect = ValueError()
+            w.vita_export.click()
+            self.assertTrue(w.pack_job.wait(3000))
+            self.app.processEvents()
+            warn.assert_called_once()
+            self.assertEqual(out.read_bytes(), b"ZIP")
+
+    def test_local_game_language_and_profile(self):
+        helper = str(self.root / "jail_desktop.py")
+        with patch.object(panel, "DESKTOP", helper):
+            w = panel.Panel(self.root)
+            choice = w.fields["jail_game_language"][0]
+            self.assertEqual(choice.count(), 10)
+            for i in range(choice.count()):
+                choice.setCurrentIndex(i)
+                self.assertTrue(w.save())
+                self.assertEqual(int(w.ini.read()["jail_game_language"]), i)
+            w.languages["JP"].click()
+            with patch.object(panel.subprocess, "Popen") as start:
+                w.launch()
+            self.assertEqual(start.call_args.args[0][-2:], [helper, "--languages"])
+            env = start.call_args.kwargs["env"]
+            self.assertEqual(env["JAIL_UI_LANG"], "JP")
+            self.assertEqual(env["JAIL_PROFILE"], str(self.root.resolve()))
+            self.assertEqual(panel.Panel(self.root).fields["jail_game_language"][0].currentText(), "한국어")
+            w.timer.stop()
+            w.history.lock.unlock()
+
+    def test_ultrawide_settings(self):
+        for mode, label in ((4,"21:9"),(5,"32:9"),(6,"16:9")):
+            self.path.write_text(f"jail_aspect = {mode}\n")
             w=panel.Panel(self.root)
             menu=w.fields["jail_aspect"][0]
-            self.assertEqual(menu.count(),4)
-            self.assertEqual(menu.currentText(),"16:9")
+            self.assertEqual(menu.currentText(),label)
             self.assertTrue(w.save())
-            self.assertEqual(w.ini.read()["jail_aspect"],"2")
+            self.assertEqual(w.ini.read()["jail_aspect"],str(mode if mode < 6 else 2))
+
+    def test_setup_ultrawide_settings(self):
+        setup=panel.setup
+        self.path.write_text("aspect_ratio = 21:9\n")
+        with patch.multiple(setup, DATA_DIR=self.root, LOG_PATH=self.root/"test.log",
+                            RECOMP_DIR=self.root, shared_settings_path=lambda: self.root/"shared.ini"), \
+             patch.object(setup.Launcher, "refresh_data"), \
+             patch.object(setup.Launcher, "write_diagnostics"):
+            w=setup.Launcher()
+            self.assertEqual(w.aspect.currentData(),4)
+            w.aspect.setCurrentText("32:9")
+            self.assertEqual(w.runtime.game.read()["jail_aspect"],"5")
+            self.assertNotIn("jail_aspect",w.runtime.shared.read())
+            w.deleteLater()
 
     def test_aspect_and_mix_roundtrip(self):
         w=panel.Panel(self.root)

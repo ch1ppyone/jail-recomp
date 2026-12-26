@@ -15,7 +15,6 @@
 #ifdef RECOMP_JAIL_TEXT
 #include "jail_text.h"
 #include "jail_dialog.h"
-#include "jail_slots.h"
 #endif
 #include "gfx_coverage.h"
 #include "gfx_capture.h"
@@ -247,7 +246,7 @@ void gfx_end_scene(void) {
 void gfx_frame_queued(void) {
 #ifdef RECOMP_JAIL_TEXT
 	/* gfx_present on the display thread can interrupt the next line of text. */
-	LOCKED(jail_dialog_present(); jail_slots_present());
+	LOCKED(jail_dialog_present());
 #endif
 	if (gpu_backend() && gfx_gpu_mv_on()) LOCKED(gfx_gpu_frame_queued());
 }

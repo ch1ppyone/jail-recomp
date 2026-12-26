@@ -5,7 +5,7 @@ static const Page pages[]={
     {"Graphics","Графика","Graphics","グラフィック",Sharpness,8,{Samples,Antialias,Filtering,Sharpness,Saturation,Contrast,Hud,Fps}},
     {"Audio","Звук","Audio","音声",Volume,5,{Volume,BgmGain,VoiceGain,EffectsGain,Leveling}},
     {"Controls","Управление","Controls","操作",Hud,8,{Mode,Prompts,Confirm,Clicks,Shoulders,Rumble,PadTarget,PadApply}},
-    {"Dialogue","Диалоги","Dialogue","会話",Size,3,{Size,Opacity,History}},
+    {"Dialogue","Диалоги","Dialogue","会話",Size,3,{Size,Opacity,History,GameLanguage}},
 };
 constexpr int page_count=sizeof pages/sizeof *pages;
 static void select_page(int i) {
@@ -16,9 +16,9 @@ static void select_page(int i) {
 static void reset() { select_page(0); }
 
 static const char *name(int i) {
-    static const char *ru[]={"Продолжить игру","Разрешение","Формат экрана","Положение HUD","Частота кадров","Сглаживание","Анизотропия","Резкость","Шрифт","Размер текста","Интервал","Общая громкость","Полный экран","Счётчик FPS","Профиль HD","Профиль Classic","Значки кнопок","Клики в игре","Кнопки L и R","Устройство ввода","Подтверждение","Музыка","Голоса","Эффекты","Выравнивание громкости","MSAA","Насыщенность","Контраст","Непрозрачность","Лимит знаков в секунду","Журнал и озвучка","Вибрация","Кнопка игры","Назначение"};
-    static const char *en[]={"Resume","Resolution","Aspect ratio","HUD spread","Frame rate","Anti-aliasing","Anisotropy","Sharpness","Typeface","Text size","Letter spacing","Master volume","Fullscreen","FPS counter","HD preset","Classic preset","Button prompts","Game clicks","L and R buttons","Input device","Confirm button","Music","Voices","Effects","Volume leveling","MSAA","Saturation","Contrast" ,"Panel opacity","Characters per second","History and replay","Vibration","Game button","Binding"};
-    static const char *jp[]={"ゲームに戻る","解像度","アスペクト比","HUDの位置","フレームレート","アンチエイリアス","異方性フィルタリング","シャープネス","フォント","文字サイズ","文字間隔","マスター音量","フルスクリーン","FPS表示","HD設定","クラシック設定","ボタン表示","クリック操作","L・Rボタン","入力機器","決定ボタン","音楽","ボイス","効果音","音量の均一化","MSAA","彩度","コントラスト" ,"背景の不透明度","毎秒の文字数","履歴と音声再生","振動","ゲームのボタン","割り当て"};
+    static const char *ru[]={"Продолжить игру","Разрешение","Формат экрана","Положение HUD","Частота кадров","Сглаживание","Анизотропия","Резкость","Шрифт","Размер текста","Интервал","Общая громкость","Полный экран","Счётчик FPS","Профиль HD","Профиль Classic","Значки кнопок","Клики в игре","Кнопки L и R","Устройство ввода","Подтверждение","Музыка","Голоса","Эффекты","Выравнивание громкости","MSAA","Насыщенность","Контраст","Непрозрачность","Лимит знаков в секунду","Журнал и озвучка","Вибрация","Кнопка игры","Назначение","Язык игры"};
+    static const char *en[]={"Resume","Resolution","Aspect ratio","HUD spread","Frame rate","Anti-aliasing","Anisotropy","Sharpness","Typeface","Text size","Letter spacing","Master volume","Fullscreen","FPS counter","HD preset","Classic preset","Button prompts","Game clicks","L and R buttons","Input device","Confirm button","Music","Voices","Effects","Volume leveling","MSAA","Saturation","Contrast" ,"Panel opacity","Characters per second","History and replay","Vibration","Game button","Binding","Game language"};
+    static const char *jp[]={"ゲームに戻る","解像度","アスペクト比","HUDの位置","フレームレート","アンチエイリアス","異方性フィルタリング","シャープネス","フォント","文字サイズ","文字間隔","マスター音量","フルスクリーン","FPS表示","HD設定","クラシック設定","ボタン表示","クリック操作","L・Rボタン","入力機器","決定ボタン","音楽","ボイス","効果音","音量の均一化","MSAA","彩度","コントラスト" ,"背景の不透明度","毎秒の文字数","履歴と音声再生","振動","ゲームのボタン","割り当て","ゲーム言語"};
     static_assert(sizeof jp/sizeof *jp==Count && sizeof ru/sizeof *ru==Count && sizeof en/sizeof *en==Count);
     return tr(ru[i],en[i],jp[i]);
 }
@@ -27,6 +27,7 @@ static const char *value_text(int row,char (&buf)[64]) {
     if (!enabled(row)) return tr("Недоступно","Unavailable","使用不可");
     switch(row) {
     case Resume: return "F10";
+    case GameLanguage: return game_languages[v];
     case PadTarget: {
         static const char *keys[]={"Cross","Circle","Square","Triangle","Start","Select","Up","Down","Left","Right","L3","R3","L","R","L2","R2","PS"};
         return pad_target==PADB_N?tr("Сброс","Reset","リセット"):keys[pad_target];
@@ -53,7 +54,7 @@ static const char *value_text(int row,char (&buf)[64]) {
     case Resolution: std::snprintf(buf,sizeof buf,"%d × %d",jail_render_width(v),544*v);break;
     case Rate: std::snprintf(buf,sizeof buf,"%d FPS",v);break;
     case Aspect: {
-        const char *names[]={tr("Авто","Auto","自動"),"Vita","16:9","16:10"};
+        const char *names[]={tr("Авто","Auto","自動"),"Vita","16:9","16:10","21:9","32:9"};
         static_assert(sizeof names / sizeof *names == JAIL_ASPECT_COUNT, "JAIL aspect labels");
         return names[v];
     }
@@ -70,6 +71,7 @@ static const char *value_text(int row,char (&buf)[64]) {
 }
 static const char *hint(int row) {
     switch(row) {
+    case GameLanguage: return tr("Язык текста и меню игры изменится после перезапуска.","Restart the game to change the language of text and menus.","再起動後にゲーム内の言語が変わります。");
     case HD: case Classic: return tr("Применить профиль графики.","Apply display settings.","画面設定を適用します。");
     case Leveling: return tr("Сглаживает перепады громкости. Исходный микс доступен при отключении.","Reduces differences between quiet and loud sounds.","小さい音と大きい音の差を抑えます。");
     case Rumble: return tr("Сила отклика при ударе. 0% отключает вибрацию.","Impact strength. Set to 0% to disable rumble.","攻撃時の振動の強さ。0%で無効になります。");
@@ -108,7 +110,8 @@ static void draw() {
     if(ImGui::IsKeyPressed(ImGuiKey_Q,false)||ImGui::IsKeyPressed(ImGuiKey_GamepadL1,false))select_page(page-1);
     if(ImGui::IsKeyPressed(ImGuiKey_E,false)||ImGui::IsKeyPressed(ImGuiKey_GamepadR1,false))select_page(page+1);
     for(int i=0;i<page_count;i++)if(over(46,129+i*42,260,171+i*42)&&click)select_page(i);
-    const Page &p=pages[page];
+    Page p=pages[page];
+    if(p.icon==Size && std::getenv("JAIL_GAME_LANGUAGES")) ++p.count;
     int move=pressed(ImGuiKey_DownArrow,ImGuiKey_GamepadDpadDown,ImGuiKey_GamepadLStickDown)
             -pressed(ImGuiKey_UpArrow,ImGuiKey_GamepadDpadUp,ImGuiKey_GamepadLStickUp);
     int prev=selected;

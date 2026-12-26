@@ -221,8 +221,6 @@ namespace jail_menu {
     static SDL_GPUDevice *manual_device;
     static SDL_GPUCommandBuffer *manual_cmd;
     namespace manual { static void close(); }
-    static void release_slots();
-    static void release_frame_art();
 	static bool active;
 	static void init(ImGuiIO &io);
 	static void reset();
@@ -272,8 +270,6 @@ void overlay_shutdown(void) {
 	if (!g_ctx) return;
 	ImGui::SetCurrentContext(g_ctx);
 #ifndef __ANDROID__
-    jail_menu::release_frame_art();
-    jail_menu::release_slots();
     jail_menu::manual::close();
 #endif
 	ImGui_ImplSDLGPU3_Shutdown();
@@ -311,7 +307,6 @@ static int g_pad_rebind = -1;   /* (U11) the Controller buttons' Change: the nex
 void overlay_close(void) {
     g_pad_rebind=-1;
 #ifndef __ANDROID__
-    jail_menu::release_slots();
     jail_menu::manual::close();
 #endif
     /* closing the menu resumes: a Game > Pause doesn't outlive it */
@@ -921,9 +916,6 @@ static void open_page(int tab) { g_select_tab = tab; overlay_open(); }
 #ifndef __ANDROID__
 #include "jail_menu.h"
 #include "jail_system_ui.h"
-#include "jail_create_ui.h"
-#include "jail_slots_ui.h"
-#include "jail_frame_art.h"
 #endif
 static void build_ui(void) {
 #ifndef __ANDROID__
@@ -1644,9 +1636,6 @@ void overlay_input_lost(void) {
 }
 int overlay_dialog_active(void) {
 	if (!g_ctx || !g_has_window) return 0;
-#ifndef __ANDROID__
-	if (jail_create_state() != JC_IDLE) return 1;
-#endif
 	SaveDlgView v; const int k = savedlg_view(&v); savedlg_release();
 	if (k == SAVEDLG_LIST || k == SAVEDLG_YESNO) return 1;
 	char t[8], x[8]; uint32_t m; int s; return imedlg_view(t, sizeof t, x, sizeof x, &m, &s);   /* (HLE-LIB-05: the IME card) */
@@ -1658,10 +1647,7 @@ static void build_closed(void) {
 	const double t = ImGui::GetTime();
 	g_bar_h = 0;
 #ifndef __ANDROID__
-	if (jail_menu::create_dialog(w,hgt)) return;
     if (g_has_window && jail_menu::system_dialog(w,hgt)) return;
-    if (g_has_window && jail_menu::slot_menu(w,hgt)) return;
-    if (g_has_window && jail_menu::active) jail_menu::frame_art(w,hgt);
 #endif
 	const bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 	if (g_dismiss_req) {   /* Escape: the menus close, the bar leaves, and the pointer sitting in the top zone doesn't bring it straight back */

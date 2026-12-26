@@ -55,6 +55,13 @@ static void jail_hud_place(const GfxDraw *d, uint32_t target, float *x, float *y
     if (d->stride[0] != 48 || !d->stream[0]) return;
     const int quad = d->vprog == 0x8132b3a4 && d->count == 4;
     const float *v = (const float *)G(d->stream[0]);
+    if (quad && *y<1 && w==1024 && h==128 && v[0]==0 && v[1]==427 && v[37]==544) {
+        /* On taller screens keep the top aligned with the dialogue text,
+         * distributing the lower margin over the whole panel texture. */
+        *y += *dy * 544.f / (544.f - v[1]);
+        *dy = 1.f - *y;
+        return;
+    }
     if (quad && w==1024 && h==240 && v[0]==0 && v[36]==960) {
         jail_hud.battle=1;
         arena_target=target;

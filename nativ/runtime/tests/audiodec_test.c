@@ -17,7 +17,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../audio/audiodec.c"
+#include "../core/gaps.c"
 
+uint64_t display_frames(void) { return 0; }
 uint8_t *recomp_mem;
 uint32_t recomp_watch_lo = 0, recomp_watch_hi = 0;
 void recomp_watch_write(uint32_t a, uint32_t v, int width) { (void)a; (void)v; (void)width; }
@@ -57,6 +59,7 @@ int main(void) {
 
 	check("CreateDecoder before InitLibrary -> NOT_INITIALIZED", call("sceAudiodecCreateDecoder", CTRL, SCE_AUDIODEC_TYPE_AT9) == SCE_AUDIODEC_ERROR_NOT_INITIALIZED);
 	check("InitLibrary(MP3) -> INVALID_TYPE (not implemented, fails loudly)", call("sceAudiodecInitLibrary", 0x1004, 0) == SCE_AUDIODEC_ERROR_INVALID_TYPE);
+	check("unsupported codec registered once", gaps_distinct(GAP_AUDIO_CODEC) == 1);
 	check("InitLibrary(ATRAC9) -> 0", call("sceAudiodecInitLibrary", SCE_AUDIODEC_TYPE_AT9, 0) == 0);
 	wr(CTRL + C_SIZE, 0x24);
 	check("CreateDecoder with ctrl size 0x24 -> INVALID_SIZE", call("sceAudiodecCreateDecoder", CTRL, SCE_AUDIODEC_TYPE_AT9) == SCE_AUDIODEC_ERROR_INVALID_SIZE);

@@ -26,6 +26,7 @@ nativ/**/__pycache__/
 nativ/**/*.pyc
 
 # Project-local generated/research outputs
+graphify-out/
 build/
 logs/
 analysis/frames/

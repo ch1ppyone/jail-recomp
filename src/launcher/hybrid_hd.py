@@ -19,12 +19,12 @@ SHA256 = "b66c4969e7e94264cb9a99875d9c3b755ace4643c22b459fd83b732c194e9d82"
 COUNT = 2396
 
 
-def download():
+def download(url=None):
     ctx = ssl.create_default_context()
     if not ctx.get_ca_certs():
         from pip._vendor import certifi
         ctx.load_verify_locations(certifi.where())
-    response = urllib.request.urlopen(URL, timeout=30, context=ctx)
+    response = urllib.request.urlopen(url or URL, timeout=30, context=ctx)
     if not response.geturl().startswith("https://"):
         response.close()
         raise ValueError("HTTPS required")

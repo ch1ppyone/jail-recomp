@@ -1099,9 +1099,7 @@ void window_present(uint32_t base, uint32_t w, uint32_t h, uint32_t pitch) {
 	pthread_mutex_unlock(&lock);
 }
 
-#include "jail_create.h"
 #include "jail_dialog.h"
-#include "jail_slots.h"
 #include "jail_pc.h"
 void window_input(uint32_t *b, uint8_t s[4]) {
 	*b = buttons & ~(L3 | R3 | PAD_L2 | PAD_R2);
@@ -1118,13 +1116,8 @@ void window_input(uint32_t *b, uint8_t s[4]) {
     *b |= osb_buttons;   /* (UI-01n) the on-screen buttons: pressed with whatever else is */
 	if(jail_display()) {
         *b = pc_guest_buttons(*b) | pc_input();
-        if (jail_create_state() != JC_IDLE) {
-            *b = jail_create_input(display_frames()) ? CIRCLE : 0;
-            return;
-        }
 #ifdef RECOMP_JAIL_TEXT
         *b |= jail_dialog_input(display_frames());
-        *b |= jail_slots_input(display_frames(),*b);
 #endif
     }
 	for (int k = 0; k < 2; k++) if (osb_stick_on[k]) { s[2 * k] = osb_sv[2 * k]; s[2 * k + 1] = osb_sv[2 * k + 1]; }
@@ -1471,7 +1464,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 				overlay_process_event(&e);
 #ifdef RECOMP_JAIL_TEXT
 				if (jail_display() && e.type==SDL_EVENT_MOUSE_BUTTON_DOWN &&
-				    e.button.button==SDL_BUTTON_LEFT && (jail_dialog_view(NULL) || jail_slots_view(NULL))) continue;
+				    e.button.button==SDL_BUTTON_LEFT && jail_dialog_view(NULL)) continue;
 #endif
 				if (overlay_mouse_captured() && e.type != SDL_EVENT_MOUSE_BUTTON_UP) continue;
 			}

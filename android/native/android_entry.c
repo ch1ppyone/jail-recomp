@@ -135,6 +135,8 @@ int SDL_main(int argc, char **argv) {
     setenv("RECOMP_TITLE", JAIL_TITLE_ID, 1);
     setenv("RECOMP_GAME_VERSION", JAIL_GAME_VERSION, 1);
 #ifdef __ANDROID__
+    /* Keep game dialogs and input with the guest. The custom menu is desktop-only. */
+    setenv("RECOMP_STOCK_MENU", "1", 1);
     /* Audio (NGS -> SDL) and gamepad discovery are on by default; the diagnostic flags keep
      * the old bring-up paths available (`am start ... --ez no_audio true`). */
     (void)audio;

@@ -10,8 +10,6 @@
 #include <signal.h>
 #include <stdarg.h>
 #include "../core/kernel.c"
-__thread uint32_t recomp_last_pc;   /* (main.c defines it in the runtime: the write watch names the last guest pc) */
-void plat_thread_guard(void) {}   /* (platform_*.c defines it in the runtime: AUTO-01 LBP-9 stack guarantee; nothing here) */
 
 /* ---- the runtime kernel.c expects */
 uint8_t *recomp_mem;
@@ -42,8 +40,7 @@ void waitstats_wait(uint64_t t0, uint64_t woken_at) { (void)t0; (void)woken_at; 
 void waitstats_sleep(uint64_t t0) { (void)t0; }
 void waitstats_name(const char *n) { (void)n; }
 /* "recompiled" guest functions the thread tests start: a table of C functions by fake address */
-static GuestFn guest_fns[32];
-GuestFn guest_lookup(uint32_t a) { return a >= 0x1000 && a < 0x1000 + 32 * 4 ? guest_fns[(a - 0x1000) / 4] : 0; }
+#include "guest_fns.h"
 
 /* ---- calling a handler: r0-r3 then stack words, on a per-thread guest stack */
 static __thread uint32_t my_sp;

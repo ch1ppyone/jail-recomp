@@ -359,7 +359,7 @@ static void dec_sop2(uint64_t w, int sec, UOp *op) {
 	set_operand(&op->dst, bank_dst2((int)BITS(w, 33, 32), BIT(w, 51)), BITS(w, 27, 21), 7, 0, TY_U32, sec);
 	set_operand(&op->s1, bank_src12((int)BITS(w, 31, 30), BIT(w, 49)), BITS(w, 13, 7), 7, 0, TY_U32, sec);
 	set_operand(&op->s2, bank_src12((int)BITS(w, 29, 28), BIT(w, 48)), BITS(w, 6, 0), 7, 0, TY_U32, sec);
-	if (BIT(w, 20)) op->s1.negabs |= 1;   /* src1_mod: complement */
+	op->sub3 = (uint8_t)BIT(w, 20);   /* src1_mod complements RGBA after unpacking. negabs would negate the packed word. */
 	op->sub = (uint8_t)BITS(w, 19, 18);     /* cop */
 	op->sub2 = (uint8_t)BITS(w, 17, 16);    /* aop */
 	op->args[0] = (int32_t)BITS(w, 40, 38); op->args[1] = (int32_t)BITS(w, 37, 35);   /* csel1, csel2 */
@@ -1061,7 +1061,7 @@ static void exec_sop2(Ctx *cx, const UOp *op) {
 		int off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, r, unit), off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, r, unit), offd = slot_offset(cx, op->repmode, op->dst.bank, 3, r, unit);
 		uint32_t w1 = read_i32(cx, &op->s1, off1, 0), w2 = read_i32(cx, &op->s2, off2, 0);
 		float c1[3], a1, c2[3], a2; u8_unpack(w1, c1, &a1); u8_unpack(w2, c2, &a2);
-		if (op->s1.negabs & 1) { for (int k = 0; k < 3; k++) c1[k] = 1 - c1[k]; a1 = 1 - a1; }
+		if (op->sub3) { for (int k = 0; k < 3; k++) c1[k] = 1 - c1[k]; a1 = 1 - a1; }
 		int csel1 = op->args[0] & 0xFF, cmod1 = op->args[0] & 0x100, csel2 = op->args[1] & 0xFF, cmod2 = op->args[1] & 0x100;
 		int asel1 = op->args[2] & 0xFF, amod1 = op->args[2] & 0x100, asel2 = op->args[3] & 0xFF, amod2 = op->args[3] & 0x100;
 		float cf1[3], cf2[3], af1, af2;

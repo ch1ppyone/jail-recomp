@@ -24,6 +24,9 @@
 #include "../core/imedlg.c"
 
 uint8_t *recomp_mem;
+int sched_block_begin(void) { return 0; }
+void sched_block_end(void) {}
+uint32_t guest_call(Cpu *parent, uint32_t fn, uint32_t a0, uint32_t a1) { abort(); }
 uint32_t recomp_watch_lo = 0, recomp_watch_hi = 0;
 void recomp_watch_write(uint32_t a, uint32_t v, int width) { (void)a; (void)v; (void)width; }
 uint32_t guest_alloc(uint32_t size, uint32_t align) { (void)align; static uint32_t heap = 0x81000000; uint32_t a = heap; heap += size; return a; }

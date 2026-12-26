@@ -42,7 +42,11 @@ import java.util.concurrent.Executors;
  * saves) and share the runtime log for support.
  */
 public class MainActivity extends Activity {
-    private static final int PICK = 100, PICK_HD = 101;
+    private static final int PICK = 100, PICK_HD = 101, PICK_LANGUAGE = 102;
+    private static final String[] CODES = {"jp","ru","en","pt-br","es","fr","de","it","zh-cn","ko"};
+    private static final String[] LANGUAGES = {"日本語","Русский","English","Português (Brasil)",
+            "Español","Français","Deutsch","Italiano","简体中文","한국어"};
+    private int pendingLanguage;
     private HybridHd hd;
     private boolean hdPage;
     /* Runtime modules and generated game image are shipped with the APK. */
@@ -78,23 +82,30 @@ public class MainActivity extends Activity {
             return;
         }
         if (Assets.valid(this)) {
-            showService();
+            int index=state == null ? 0 : state.getInt("pendingLanguage");
+            if (index>0 && index<CODES.length) showLanguage(index,"");
+            else showService();
         } else {
             showPicker(false);
             if (Assets.canAutoInstall(this)) startAutoInstall();
         }
     }
 
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("pendingLanguage",pendingLanguage);
+    }
+
     @Override protected void onResume() {
         super.onResume();
         /* Returning from the game (or from the background) refreshes the free
            space figure and the service state. */
-        if (!busy && !hdPage && !controls && !reinstall && status != null && Assets.valid(this)) showService();
+        if (!busy && !hdPage && pendingLanguage==0 && !controls && !reinstall && status != null && Assets.valid(this)) showService();
     }
 
     @Override public void onBackPressed() {
         if (busy) return;
-        if (controls || reinstall || hdPage) showService();
+        if (controls || reinstall || hdPage || pendingLanguage!=0) showService();
         else super.onBackPressed();
     }
 
@@ -221,6 +232,73 @@ public class MainActivity extends Activity {
         primary(root,"Done").setOnClickListener(v -> showService());
     }
 
+    private void chooseZip(int request) {
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/zip","application/x-zip-compressed","application/octet-stream"});
+        startActivityForResult(intent,request);
+    }
+
+    private static int activeLanguage(Activity activity) {
+        String code=activity.getSharedPreferences("localization",MODE_PRIVATE).getString("code","jp");
+        int index=Arrays.asList(CODES).indexOf(code);
+        return index>0 && LanguagePacks.installed(activity,code) ? index : 0;
+    }
+
+    private void selectLanguage(int index) {
+        getSharedPreferences("localization",MODE_PRIVATE).edit().putString("code",CODES[index]).apply();
+        showService();
+    }
+
+    private void showLanguage(int index, String message) {
+        pendingLanguage=index;
+        LinearLayout root=base(LANGUAGES[index]);
+        hint(root,"Allow 180 MB free. Download from GitHub or import the desktop ZIP.\n"
+                +LanguagePacks.filename(CODES[index]));
+        LinearLayout choices=line(root);
+        primary(choices,"Download").setOnClickListener(v -> installLanguage(null));
+        secondary(choices,"Import ZIP").setOnClickListener(v -> chooseZip(PICK_LANGUAGE));
+        secondary(root,"Back").setOnClickListener(v -> showService());
+        status=hint(root,message);
+    }
+
+    private void installLanguage(Uri uri) {
+        if (busy || pendingLanguage==0) return;
+        int index=pendingLanguage;
+        busy=true;
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        LinearLayout root=base(LANGUAGES[index]);
+        status=hint(root,uri==null ? "Downloading language…" : "Importing ZIP…");
+        android.widget.ProgressBar bar=progressBar(root);
+        copyExecutor.execute(() -> {
+            String error=null;
+            try {
+                LanguagePacks.install(this,CODES[index],uri,percent -> runOnUiThread(() -> {
+                    bar.setProgress(percent);
+                    if (percent>=50) status.setText("Installing language…");
+                }));
+            } catch (Exception e) {
+                error="Installation failed. "+e.getMessage();
+            }
+            String message=error;
+            runOnUiThread(() -> {
+                busy=false;
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (isDestroyed()) return;
+                if (message==null) selectLanguage(index);
+                else showLanguage(index,message);
+            });
+        });
+    }
+
+    private android.widget.ProgressBar progressBar(LinearLayout root) {
+        android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setProgressTintList(ColorStateList.valueOf(0xffed2148));
+        root.addView(bar,new LinearLayout.LayoutParams(-1,dp(36)));
+        return bar;
+    }
+
     private void showHd(String message) {
         hdPage=true;
         LinearLayout root=base("Hybrid HD   /   4×");
@@ -238,13 +316,7 @@ public class MainActivity extends Activity {
             hint(root, "654 MB   /   Allow 1.5 GB free during setup.\nUse the same ZIP as the desktop launcher.");
             LinearLayout choices=line(root);
             primary(choices,"Download").setOnClickListener(v -> runHd(null,false));
-            secondary(choices,"Import ZIP").setOnClickListener(v -> {
-                Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/zip","application/x-zip-compressed","application/octet-stream"});
-                startActivityForResult(intent,PICK_HD);
-            });
+            secondary(choices,"Import ZIP").setOnClickListener(v -> chooseZip(PICK_HD));
         }
         secondary(root,"Done").setOnClickListener(v -> showService());
         status=hint(root,message);
@@ -257,10 +329,8 @@ public class MainActivity extends Activity {
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root=base("Hybrid HD   /   4×");
         status=hint(root,remove ? "Removing textures…" : uri==null ? "Connecting to GitHub…" : "Reading ZIP…");
-        android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        bar.setProgressTintList(ColorStateList.valueOf(0xffed2148));
+        android.widget.ProgressBar bar=progressBar(root);
         bar.setIndeterminate(remove);
-        root.addView(bar,new LinearLayout.LayoutParams(-1,dp(36)));
         if (!remove) secondary(root,"Cancel").setOnClickListener(v -> {
             hd.cancelled=true;
             v.setEnabled(false);
@@ -288,11 +358,20 @@ public class MainActivity extends Activity {
 
     private void showService() {
         hdPage=false;
+        pendingLanguage=0;
         busy=false; reinstall=false; controls=false;
         buttons.clear(); labels.clear(); pending.clear();
         LinearLayout root=base("Ready to play");
         hint(root,"Game data installed   /   " + Assets.gb(Assets.freeSpace(this)) + " free");
         primary(root,"Play").setOnClickListener(v -> launchGame());
+        int current=activeLanguage(this);
+        secondary(root,"Game language   ·   "+LANGUAGES[current]).setOnClickListener(v ->
+                new android.app.AlertDialog.Builder(this).setTitle("Game language")
+                    .setSingleChoiceItems(LANGUAGES,current,(dialog,index) -> {
+                        dialog.dismiss();
+                        if (index==0 || LanguagePacks.installed(this,CODES[index])) selectLanguage(index);
+                        else showLanguage(index,"");
+                    }).setNegativeButton(android.R.string.cancel,null).show());
         LinearLayout settings=line(root);
         secondary(settings,"Touch controls").setOnClickListener(v -> showControls());
         secondary(settings,hd.enabled() ? "Hybrid HD   ·   On" : "Hybrid HD").setOnClickListener(v -> showHd(""));
@@ -340,6 +419,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_LANGUAGE) {
+            if (result == RESULT_OK && data != null && data.getData() != null) installLanguage(data.getData());
+            return;
+        }
         if (request == PICK_HD) {
             if (result == RESULT_OK && data != null && data.getData() != null) runHd(data.getData(),false);
             else showHd("");
@@ -465,10 +548,12 @@ public class MainActivity extends Activity {
         args.add("--gamepad");
         SharedPreferences prefs=activity.getSharedPreferences(PREFS,MODE_PRIVATE);
         HybridHd textures=new HybridHd(activity);
+        int language=activeLanguage(activity);
         args.add("--env");
         args.add("RECOMP_ANDROID_NO_INTRO=1,RECOMP_OSB="+MODES[prefs.getInt("mode",0)]
                 +",JAIL_TOUCH_PERCENT="+SIZES[prefs.getInt("size",1)]
                 +",JAIL_TOUCH_PANELS="+prefs.getInt("layout",0)
+                +",JAIL_LOCALIZATION="+(language==0 ? "" : LanguagePacks.target(activity,CODES[language]).getAbsolutePath())
                 +",RECOMP_TEXTURE_PACK="+(textures.enabled() ? textures.pack.getAbsolutePath() : ""));
         return args.toArray(new String[0]);
     }

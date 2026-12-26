@@ -3,18 +3,12 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
-#include <wchar.h>
-#include "jail_create.h"
 
 typedef struct { int width,height; } GfxTarget, GfxTexture;
 typedef struct { float x,y,z; uint32_t colour; float uv[2],pad[6]; } Vertex;
 typedef struct { int count,stride[1]; uint32_t vprog,fprog; Vertex *stream[1]; GfxTexture tex[1]; } GfxDraw;
 #define G(addr) (addr)
-enum { GLYPHS=5 };
-static const wchar_t alphabet[]=L"А? Б!";
 static struct { int trace; } text;
-static int creation;
-int jail_create_state(void) { return creation; }
 static uint64_t frame;
 static uint64_t display_frames(void) { return frame; }
 #include "jail_dialog_capture.h"
@@ -27,12 +21,9 @@ static void draw(int w,int h,int x,int y,int cell,int active) {
     GfxTarget t={960,544};
     dialog_draw(&d,&t,cell);
 }
-static JailDialog show(int count,int focus) {
+static JailDialog show_message(const char *message,int count,int focus) {
     draw(968,256,0,204,-1,1);
-    draw(349,194,413,234,0,1);
-    draw(349,194,422,234,1,1);
-    draw(349,194,431,234,2,1);
-    draw(349,194,422,257,3,1);
+    capture.bytes=snprintf(capture.text,sizeof capture.text,"%s",message);
     if(count==1) draw(280,64,322,274,-1,1);
     else for(int i=0;i<count;i++) draw(72,32,350+100*i,300,-1,i==focus);
     jail_dialog_present();
@@ -40,10 +31,13 @@ static JailDialog show(int count,int focus) {
     jail_dialog_view(&v);
     return v;
 }
+static JailDialog show(int count,int focus) {
+    return show_message("Начать бой?",count,focus);
+}
 int main(void) {
     assert(!jail_dialog_view(NULL));
     JailDialog v=show(0,0);
-    assert(!strcmp(v.text,"А?\nБ") && !v.count);
+    assert(v.message && v.message->topic==JD_FIGHT && !v.count);
     jail_dialog_click(v.serial,0);
     assert(!jail_dialog_input(0));
     v=show(1,0);
@@ -68,8 +62,18 @@ int main(void) {
     draw(968,256,0,204,-1,1);draw(349,194,413,234,-1,1);
     jail_dialog_present();
     assert(!jail_dialog_view(NULL));
-    creation=JC_ASK;
-    show(1,0);
+    v=show_message("Отменить изменения?",2,1);
+    assert(v.message && v.message->topic==JD_OPTIONS);
+    jail_dialog_click(v.serial,1);
+    show_message("Перезаписать файл?",2,1);
+    assert(!jail_dialog_view(NULL) && !jail_dialog_input(25));
+    show_message("Системные данные сохранены.",1,0);
+    assert(!jail_dialog_view(NULL));
+    show_message("Сохранить настройки?",2,0);
+    assert(!jail_dialog_view(NULL));
+    show_message("Загрузить файл?",2,0);
+    assert(!jail_dialog_view(NULL));
+    show_message("Save data created.",1,0);
     assert(!jail_dialog_view(NULL));
     puts("JAIL dialog capture and input OK");
 }

@@ -1,10 +1,28 @@
 /* Included by jail_text.c. Observe the shared JAIL panel before font
  * substitution. Keep original draws intact for stock UI and unknown fonts. */
 #include "jail_dialog.h"
-#include "jail_create.h"
 #include <pthread.h>
+/* Only these known non-save dialogs may claim display and input. All save
+ * prompts, including unknown localizations, stay with the guest. */
+static const JailDialogMessage dialogs[] = {
+    {JD_OPTIONS,"Отменить изменения?","Discard changes?","変更を破棄しますか？"},
+    {JD_OPTIONS,"Применить правки?","Apply changes?","変更を適用しますか？"},
+    {JD_FIGHT,"Начать бой?","Start battle?","バトルを開始しますか？"},
+    {JD_FIGHT,"Начать атаку?","Attack now?","攻撃しますか？"},
+    {JD_FIGHT,"Применить изменения и начать бой?","Apply changes and start battle?","変更を適用してバトルを開始しますか？"},
+    {JD_FIGHT,"Отменить изменения и начать бой?","Discard changes and start battle?","変更を破棄してバトルを開始しますか？"},
+    {JD_FIGHT,"Начать бой заново?\nВы уверены?","Restart battle?\nAre you sure?","バトルをやり直しますか？\nよろしいですか？"},
+    {JD_FIGHT,"Мало очков навыков.","Not enough skill points.","スキルポイントが足りません。"},
+    {JD_FIGHT,"Уже выбран навык той же стоимости.\nДва таких навыка нельзя экипировать вместе.","A skill with the same cost is already equipped.\nThese skills cannot be equipped together.","同じコストのスキルが選択されています。\n同時に装備できません。"},
+    {JD_STORY,"Перейти в это место?","Travel here?","ここに移動しますか？"},
+    {JD_STORY,"Перейти к этому моменту в журнале?","Return to this line?","この台詞まで戻りますか？"},
+    {JD_STORY,"Данные прохождения будут потеряны.\nВы уверены?","Current progress will be lost.\nAre you sure?","進行状況が失われます。\nよろしいですか？"},
+    {JD_SYSTEM,"В главное меню?","Return to the title screen?","タイトルに戻りますか？"},
+    {JD_SYSTEM,"Ожидание загрузки.","Loading…","ロード中…"},
+};
 static struct {
     JailDialog view;
+    char text[1024];
     int collecting, invalid, y, bytes, alpha, x;
 } capture;
 static pthread_mutex_t dialog_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -41,18 +59,21 @@ static void dialog_draw(const GfxDraw *d, const GfxTarget *target, int cell) {
 }
 
 void jail_dialog_present(void) {
-    if (!capture.collecting && !shown.text[0]) return;
+    if (!capture.collecting && !shown.message) return;
     JailDialog *v=&capture.view;
-    while (capture.bytes && v->text[capture.bytes-1]==' ') v->text[--capture.bytes]=0;
-    if (!capture.collecting || capture.invalid || jail_create_state()!=JC_IDLE ||
-        (v->question && (v->count<2 || v->selected<0))) *v=(JailDialog){0};
-    if (!v->text[0]) *v=(JailDialog){0};
+    while (capture.bytes && capture.text[capture.bytes-1]==' ') capture.text[--capture.bytes]=0;
+    if (capture.collecting && !capture.invalid && (!v->question || (v->count>=2 && v->selected>=0))) {
+        for (size_t i=0;i<sizeof dialogs/sizeof *dialogs;i++) {
+            if (!strcmp(capture.text,dialogs[i].ru)) { v->message=&dialogs[i]; break; }
+        }
+    } else v->message=NULL;
+    if (!v->message) *v=(JailDialog){0};
     pthread_mutex_lock(&dialog_mu);
     v->serial=shown.serial;
-    if (shown.count!=v->count || strcmp(shown.text,v->text)) {
+    if (shown.count!=v->count || shown.message!=v->message) {
         ++v->serial;
         click.target=-1; click.mask=0; click.next=0;
-        if (text.trace && v->text[0]) fprintf(stderr,"JAIL dialog [%d]: %s\n",v->count,v->text);
+        if (text.trace && v->message) fprintf(stderr,"JAIL dialog [%d]: %s\n",v->count,v->message->ru);
     }
     shown=*v;
     pthread_mutex_unlock(&dialog_mu);
@@ -60,14 +81,14 @@ void jail_dialog_present(void) {
 }
 int jail_dialog_view(JailDialog *out) {
     pthread_mutex_lock(&dialog_mu);
-    int visible=shown.text[0]!=0;
+    int visible=shown.message!=NULL;
     if (visible && out) *out=shown;
     pthread_mutex_unlock(&dialog_mu);
     return visible;
 }
 void jail_dialog_click(unsigned serial, int index) {
     pthread_mutex_lock(&dialog_mu);
-    if (shown.serial==serial && shown.text[0] && index>=0 && index<shown.count && click.target<0) {
+    if (shown.serial==serial && shown.message && index>=0 && index<shown.count && click.target<0) {
         click.target=index;
         click.expires=display_frames()+40;
     }

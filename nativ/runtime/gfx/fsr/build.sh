@@ -31,7 +31,7 @@ COMMON="-DFFX_GPU=1 -DFFX_GLSL=1
   done
   for x in clears; do   # (Nativ's own: the per-frame clears)
     glslangValidator -S comp --target-env vulkan1.1 -o "$T/x.spv" "$D/$x.glsl" >"$T/log" || { cat "$T/log" >&2; exit 1; }
-    echo "static const uint32_t fsr_$x[] = {"
+    echo "static const uint32_t fsr_${x}[] = {"
     od -An -v -tx4 "$T/x.spv" | awk '{ for (i = 1; i <= NF; i++) printf "0x%s,", $i; printf "\n" }'
     echo "};"
   done

@@ -1,28 +1,38 @@
 """Cross-platform pre-game panel. The running game owns settings until exit."""
 from __future__ import annotations
 
+from hashlib import sha256
 import os
 from pathlib import Path
 import sys
 import subprocess
-from PyQt6.QtCore import QIODevice, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, QRectF
+import tempfile
+from urllib.error import HTTPError
+from PyQt6.QtCore import QIODevice, QProcess, QProcessEnvironment, QSaveFile, Qt, QTimer, QUrl, QRectF, QSize, QThread, pyqtSignal
 from PyQt6.QtGui import QIcon, QPainter, QPixmap, QColor, QLinearGradient, QDesktopServices
 from PyQt6.QtWidgets import (QProgressDialog, QFileDialog, QButtonGroup, QApplication, QWidget, QLabel, QPushButton, QComboBox,
     QHBoxLayout, QVBoxLayout, QTabWidget, QSlider, QMessageBox)
 import pyqt_launcher as setup
+import hybrid_hd
+import language_packs
 from save_history import History, ERRORS as HISTORY_ERRORS
 from launcher_i18n import LANGUAGES, TEXT, translate
 from manual_reader import open_manual, manual_dir
 
 PROFILE = setup.RECOMP_DIR
+DESKTOP = os.environ.get("JAIL_DESKTOP")
 TEXTURES = (setup.LIBRARY if setup.APP_MODE else setup.ROOT) / "textures"
+# Indices are shared with the in-game language selector and the local desktop helper.
+GAME_LANGUAGES = {"ru":"Русский", "en":"English", "jp":"日本語", "pt-br":"Português (BR)",
+                  "es":"Español", "fr":"Français", "de":"Deutsch", "it":"Italiano",
+                  "zh-cn":"简体中文", "ko":"한국어"}
 
 STYLE = """
 QWidget {background:#101116;color:#f4f3f5;font-size:14px;}
 QLabel {background:transparent;}
 QLabel#section {color:#eb5166;font-size:12px;font-weight:700;letter-spacing:1.6px;}
 QLabel#info {color:#adb1be;font-size:13px;}
-QLabel:disabled,QComboBox:disabled {color:#818491;}
+QLabel:disabled,QComboBox:disabled,QPushButton:disabled {color:#818491;}
 QPushButton,QComboBox {border:1px solid #383a45;background:#20212a;border-radius:5px;padding:7px 12px;}
 QPushButton:hover,QComboBox:hover,QPushButton:focus,QComboBox:focus {border-color:#e44a62;}
 QComboBox::drop-down {width:23px;border:none;}
@@ -34,7 +44,7 @@ QPushButton#language {font-size:12px;font-weight:600;background:#191a22;border:0
 QPushButton#language:checked {background:#ca173a;color:white;}
 QPushButton#language:hover {color:white;}
 QTabWidget::pane {border:0;border-top:1px solid #32333d;}
-QTabBar::tab {color:#aaadbb;padding:14px 22px;font-size:15px;font-weight:600;border-bottom:3px solid transparent;}
+QTabBar::tab {color:#aaadbb;padding:14px 13px;font-size:15px;font-weight:600;border-bottom:3px solid transparent;}
 QTabBar::tab:selected {border-bottom:3px solid #f12649;color:white;}
 QTabBar::tab:hover {color:#ff5069;}
 QSlider::groove:horizontal {height:4px;background:#383942;}
@@ -46,7 +56,11 @@ class Banner(QWidget):
     def __init__(self):
         super().__init__()
         self.art = QPixmap(str(setup.NATIV / "assets/jail/kaneki-banner.png"))
-        self.setFixedHeight(170)
+        self.setMinimumHeight(52)
+        self.setMaximumHeight(170)
+
+    def sizeHint(self):
+        return QSize(0, 170)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -66,15 +80,19 @@ class Banner(QWidget):
         for t,color in [(0,"#090a0f"),(.31,"#ec0b0c11"),(.70,"#05000000"),(1,"#39000000")]:
             gradient.setColorAt(t,QColor(color))
         p.fillRect(self.rect(),gradient)
-        p.fillRect(34,38,4,94,QColor("#f32046"))
-        for size,y,text,color in [(17,55,"T O K Y O   G H O U L","#ffffff"),(59,109,"JAIL","#ffffff"),
-                                  (12,132,"R E C O M P I L E D","#ff536e")]:
+        p.translate(24, h/2)
+        compact = h < 114
+        p.fillRect(0,-16 if compact else -47,4,32 if compact else 94,QColor("#f32046"))
+        lines = [(22,8,"JAIL   /   RECOMPILED","#ffffff")] if compact else [
+            (17,-30,"T O K Y O   G H O U L","#ffffff"), (59,24,"JAIL","#ffffff"),
+            (12,47,"R E C O M P I L E D","#ff536e")]
+        for size,y,text,color in lines:
             font=p.font()
             font.setBold(True)
             font.setPixelSize(size)
             p.setFont(font)
             p.setPen(QColor(color))
-            p.drawText(56,y,text)
+            p.drawText(22,y,text)
 
 def button(text, fn):
     b=QPushButton(text)
@@ -93,6 +111,78 @@ def installed():
         return manifest.is_file() and manifest.stat().st_size > 0
     except OSError:
         return False
+
+
+class LanguageInstaller(QThread):
+    progress = pyqtSignal(int)
+
+    def __init__(self, parent, code, target, local):
+        super().__init__(parent)
+        self.code, self.target, self.local = code, target, local
+        self.error = None
+        self.success = False
+
+    def run(self):
+        try:
+            name, size, _ = language_packs.PACKS[self.code]
+            with tempfile.TemporaryDirectory() as tmp:
+                path = self.local or Path(tmp) / name
+                if not self.local:
+                    url = f"https://github.com/ch1ppyone/jail-recomp/releases/download/{language_packs.TAG}/{name}"
+                    with hybrid_hd.download(url) as src, path.open("wb") as dst:
+                        while chunk := src.read(1024 * 1024):
+                            if self.isInterruptionRequested():
+                                return
+                            if dst.tell() + len(chunk) > size:
+                                raise ValueError("Unexpected archive size")
+                            dst.write(chunk)
+                            self.progress.emit(dst.tell() * 90 // size)
+                if self.isInterruptionRequested():
+                    return
+                self.progress.emit(90)
+                language_packs.install(self.code, path, setup.GAME_DIR/"app0", self.target)
+                self.success = True
+        except HTTPError as exc:
+            exc.close()
+            self.error = "Пакет недоступен на GitHub. Установите ZIP с диска или попробуйте позже." if exc.code == 404 else str(exc)
+        except Exception as exc:
+            self.error = str(exc)
+
+
+class VitaExporter(QThread):
+    progress = pyqtSignal(int)
+
+    def __init__(self, parent, code, overlay, path):
+        super().__init__(parent)
+        self.code, self.overlay, self.path = code, overlay, path
+        self.error = None
+        self.success = False
+
+    def run(self):
+        try:
+            if DESKTOP:
+                path = Path(os.environ["JAIL_VITA_ZIPS"]) / language_packs.vita_name(self.code)
+                data = path.read_bytes()
+                if sha256(data).hexdigest() != language_packs.VITA_SHA256[self.code]:
+                    raise ValueError("Invalid reference ZIP")
+            else:
+                data = language_packs.vita_zip(self.code, self.overlay, setup.GAME_DIR/"app0")
+            self.progress.emit(60)
+            if self.isInterruptionRequested():
+                return
+            out = QSaveFile(self.path)
+            if not out.open(QIODevice.OpenModeFlag.WriteOnly) or out.write(data) != len(data):
+                raise OSError(out.errorString())
+            if self.isInterruptionRequested():
+                out.cancelWriting()
+                return
+            if not out.commit():
+                raise OSError(out.errorString())
+            self.success = True
+        except (ValueError, FileNotFoundError):
+            self.error = "Файлы локализации не прошли проверку. Переустановите пакет."
+        except Exception as exc:
+            self.error = str(exc)
 
 
 class Binding(setup.KeyButton):
@@ -212,7 +302,7 @@ class Installation(setup.GameInputs):
 
     def start(self):
         self.refresh()
-        if self.running or not self.build.isEnabled():
+        if self.running or self.panel.pack_job or not self.build.isEnabled():
             return
         if self.ready:
             self.queue = [[str(setup.PIPELINE), "build", setup.TITLE]]
@@ -303,7 +393,7 @@ class Panel(QWidget):
         layout.addWidget(self.tabs,1)
         self.tab("Графика")
         self.section(0,"ЭКРАН")
-        self.combo(0,"jail_aspect","Формат",["Авто","Vita","16:9","16:10"],2)
+        self.combo(0,"jail_aspect","Формат",["Авто","Vita",*setup.WINDOW_RATIOS],2)
         self.combo(0,"render_scale","Масштаб рендера",{i:f"{i}×" for i in range(1,7)},2)
         self.combo(0,"frame_rate","Частота кадров",{n:f"{n} FPS" for n in (30,60,120,144)},60)
         self.combo(0,"fullscreen","Полный экран")
@@ -330,6 +420,22 @@ class Panel(QWidget):
         self.slider(0,"jail_fx","Эффекты",100,0,100)
         self.combo(0,"jail_level","Выравнивание громкости")
         self.section(1,"ДИАЛОГИ")
+        self.game_language = self.combo(1, "jail_game_language", "Язык игры",
+                                       GAME_LANGUAGES.values(), 0 if DESKTOP else 2)
+        self.vita_export = button("Экспорт для PS Vita", self.export_vita)
+        if not DESKTOP:
+            self.language_status = label("")
+            self.add(1, self.language_status)
+            self.language_download = button("Скачать локализацию", lambda: self.download_language(False))
+            self.language_import = button("Установить ZIP", lambda: self.download_language(True))
+            line = QHBoxLayout()
+            line.addWidget(self.language_download)
+            line.addWidget(self.language_import)
+            line.addWidget(self.vita_export)
+            self.columns[1].addLayout(line)
+        else:
+            self.add(1, self.vita_export)
+        self.game_language.currentIndexChanged.connect(self.scan_language)
         self.slider(1,"jail_size","Размер",100,85,115)
         self.slider(1,"jail_panel","Непрозрачность",100,0,100)
         self.tools(label("F3   /   Журнал и озвучка"))
@@ -365,13 +471,13 @@ class Panel(QWidget):
         tip=label("Для установки нужно 7 ГБ. Можно выбрать ZIP с диска.")
         tip.setWordWrap(True)
         self.add(1,tip)
-        self.hd_job = None
+        self.pack_job = None
         self.hd_download = button("Скачать Hybrid HD",lambda: self.download_hd(False))
         self.hd_import = button("Установить ZIP",lambda: self.download_hd(True))
         self.tools(self.hd_download,self.hd_import,button("Папка текстур",self.folder),button("Обновить список",self.scan))
         footer=QHBoxLayout()
         footer.setSpacing(14)
-        footer.setContentsMargins(34,15,34,22)
+        footer.setContentsMargins(24,15,24,22)
         self.status=label("")
         self.status.setWordWrap(True)
         footer.addWidget(self.status,1)
@@ -409,7 +515,7 @@ class Panel(QWidget):
                     self.messages[widget] = (widget.text(), {})
         bar = QWidget()
         row = QHBoxLayout(bar)
-        row.setContentsMargins(0, 0, 28, 10)
+        row.setContentsMargins(0, 0, 24, 10)
         row.setSpacing(4)
         self.language_group = QButtonGroup(self)
         self.languages = {}
@@ -447,8 +553,8 @@ class Panel(QWidget):
                 QMessageBox.warning(self,self.text_for("Не удалось сохранить"),str(exc))
 
     def closeEvent(self, event):
-        if self.hd_job:
-            self.hd_job.requestInterruption()
+        if self.pack_job:
+            self.pack_job.requestInterruption()
             event.ignore()
         elif self.install.running:
             self.message(self.status, "Дождитесь завершения сборки")
@@ -460,9 +566,9 @@ class Panel(QWidget):
         page=QWidget()
         self.tabs.addTab(page,title)
         self.body=QVBoxLayout(page)
-        self.body.setContentsMargins(34,19,34,10)
+        self.body.setContentsMargins(24,19,24,10)
         grid=QHBoxLayout()
-        grid.setSpacing(42)
+        grid.setSpacing(24)
         self.body.addLayout(grid,1)
         self.columns=[QVBoxLayout(),QVBoxLayout()]
         for col in self.columns:
@@ -497,6 +603,7 @@ class Panel(QWidget):
         for value,text in (choices.items() if isinstance(choices,dict) else enumerate(choices)):
             c.addItem(text,value)
         self.field(col,key,title,c,default)
+        return c
 
     def slider(self,col,key,title,default,lo,hi,divisor=1):
         slider=QSlider(Qt.Orientation.Horizontal)
@@ -559,9 +666,78 @@ class Panel(QWidget):
         except OSError as exc:
             QMessageBox.warning(self,self.text_for("Папка текстур"),str(exc))
 
+    def language_pack(self):
+        code = tuple(GAME_LANGUAGES)[self.game_language.currentData()]
+        if code == "jp":
+            return code, None
+        digest = language_packs.PACKS[code][2]
+        return code, self.ini.path.parent.absolute() / "languages" / f"{code}-{digest[:12]}"
+
+    def scan_language(self):
+        code, target = self.language_pack()
+        if DESKTOP:
+            self.vita_export.setVisible(target is not None and bool(os.environ.get("JAIL_VITA_ZIPS")))
+            self.vita_export.setEnabled(not self.pack_job)
+            return
+        missing = target is not None and not language_packs.installed(code, target)
+        status = "Нет пакета" if missing else "Локализация установлена" if target else "Японский оригинал"
+        self.message(self.language_status, status)
+        for action in (self.language_download, self.language_import):
+            action.setEnabled(missing and not self.pack_job)
+            action.setVisible(not target or missing)
+        self.vita_export.setVisible(target is not None and not missing)
+        self.vita_export.setEnabled(not self.pack_job and target is not None and not missing)
+
+    def export_vita(self):
+        code, target = self.language_pack()
+        if not target or self.pack_job or self.install.running or self.process:
+            return
+        title = self.text_for("Экспорт для PS Vita")
+        filename = language_packs.vita_name(code)
+        path, _ = QFileDialog.getSaveFileName(self, title, filename, "ZIP (*.zip)")
+        if not path:
+            return
+        if Path(path).suffix.lower() != ".zip":
+            QMessageBox.warning(self, title, self.text_for("Выберите имя файла с расширением .zip"))
+            return
+        self.install_pack(title, VitaExporter(self, code, target, path),
+                          lambda: self.message(self.status, "ZIP для PS Vita сохранён"))
+
+    def download_language(self, offline, play=False):
+        if self.pack_job or self.install.running or self.process:
+            return
+        code, target = self.language_pack()
+        if not target or language_packs.installed(code, target):
+            self.scan_language()
+            return
+        title = self.text_for("Язык игры") + " · " + GAME_LANGUAGES[code]
+        if not (setup.GAME_DIR/"app0").is_dir():
+            QMessageBox.warning(self, title, self.text_for("Сначала установите игру."))
+            return
+        if target.exists() or target.is_symlink():
+            warning = self.text_for("Папка локализации неполная. Переместите её и повторите установку.")
+            QMessageBox.warning(self, title, f"{warning}\n{target}")
+            return
+        name, size, _ = language_packs.PACKS[code]
+        local = None
+        if offline:
+            path, _ = QFileDialog.getOpenFileName(self, title + " · " + name, "", "*.zip *.ZIP")
+            if not path:
+                return
+            local = Path(path)
+        else:
+            question = self.text_for("Скачать локализацию с GitHub ({mb} МБ)?").format(mb=(size+999999)//1000000)
+            if QMessageBox.question(self, title, question) != QMessageBox.StandardButton.Yes:
+                return
+
+        def finish():
+            self.message(self.status, "Локализация установлена")
+            if play and self.language_pack() == (code, target) and language_packs.installed(code, target):
+                self.launch()
+        self.install_pack(title, LanguageInstaller(self, code, target, local), finish)
+
     def download_hd(self, offline):
-        from hybrid_hd import Installer
-        if self.hd_job or self.install.running:
+        if self.pack_job or self.install.running:
             return
         local = None
         if offline:
@@ -571,30 +747,38 @@ class Panel(QWidget):
             local = Path(path)
         elif QMessageBox.question(self,"Hybrid HD",self.text_for("Скачать пакет с GitHub? Нужно 7 ГБ свободного места.")) != QMessageBox.StandardButton.Yes:
             return
-        dialog = QProgressDialog("Hybrid HD 4×", self.text_for("Отмена"), 0, 100, self)
+        def finish():
+            self.set_field("jail_hd", 1)
+            self.message(self.status,"Hybrid HD установлен")
+        self.install_pack("Hybrid HD 4×", hybrid_hd.Installer(self, TEXTURES, local), finish)
+
+    def install_pack(self, title, job, on_success):
+        dialog = QProgressDialog(title, self.text_for("Отмена"), 0, 100, self)
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
         dialog.setAutoClose(False)
         dialog.setMinimumWidth(360)
-        job = self.hd_job = Installer(self, TEXTURES, local)
+        self.pack_job = job
         dialog.canceled.connect(job.requestInterruption)
         job.progress.connect(dialog.setValue)
 
         def finish():
-            self.hd_job = None
+            self.pack_job = None
+            canceled = dialog.wasCanceled()
             dialog.close()
             dialog.deleteLater()
             job.deleteLater()
             self.scan()
-            if job.error:
-                QMessageBox.warning(self, "Hybrid HD", job.error)
-            elif job.success:
-                self.set_field("jail_hd", 1)
-                self.message(self.status,"Hybrid HD установлен")
+            if not canceled:
+                if job.error:
+                    QMessageBox.warning(self, title, self.text_for(job.error))
+                elif job.success:
+                    on_success()
         job.finished.connect(finish)
         dialog.show()
         job.start()
 
     def scan(self):
+        self.scan_language()
         available=installed()
         c=self.fields["jail_hd"][0]
         c.setEnabled(available)
@@ -603,7 +787,7 @@ class Panel(QWidget):
         elif c.currentIndex()<0:
             self.set_field("jail_hd",self.ini.read().get("jail_hd",1))
         for action in (self.hd_download,self.hd_import):
-            action.setEnabled(not available and not self.hd_job)
+            action.setEnabled(not available and not self.pack_job)
         self.update_pack_text()
 
     def update_pack_text(self):
@@ -640,8 +824,15 @@ class Panel(QWidget):
         return True
 
     def launch(self):
-        if self.process or self.hd_job or not self.save():
+        if self.process or self.pack_job or self.install.running or not self.save():
             return
+        if not DESKTOP:
+            code, target = self.language_pack()
+            if target and not language_packs.installed(code, target):
+                self.tabs.setCurrentIndex(1)
+                self.scan_language()
+                self.download_language(False, play=True)
+                return
         try:
             self.history.begin()
         except HISTORY_ERRORS as exc:
@@ -657,6 +848,14 @@ class Panel(QWidget):
         if installed() and self.fields["jail_hd"][0].currentData():
             env["RECOMP_TEXTURE_PACK"]=str(TEXTURES / "JAIL-Hybrid-HD")
         command=[sys.executable,"-B",str(setup.PIPELINE),"run",setup.TITLE]
+        if DESKTOP:
+            env["JAIL_PROFILE"] = str(self.ini.path.parent.resolve())
+            command = [sys.executable, "-B", DESKTOP, "--languages"]
+        else:
+            env["JAIL_GAME_LANGUAGES"] = "1"
+            env.pop("JAIL_LOCALIZATION", None)
+            if target:
+                env["JAIL_LOCALIZATION"] = str(target)
         try:
             with self.log.open("wb") as stream:
                 self.process=subprocess.Popen(command,cwd=setup.NATIV,env=env,

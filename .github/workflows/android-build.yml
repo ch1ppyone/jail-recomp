@@ -16,13 +16,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check the local inputs
         run: |
-          test -f data/keystore/keystore.properties || { echo "missing data/keystore/keystore.properties"; exit 1; }
+          test -f "${JAIL_KEYSTORE_DIR:-data/keystore}/keystore.properties" || { echo "missing release signing configuration"; exit 1; }
           test -f nativ/dump/decrypted/PCSG00615/recomp/game.c || { echo "missing the decrypted game build"; exit 1; }
       - name: Build the signed APK
         run: |
           cd android
           scripts/build_android.sh --no-ffmpeg
-          ./gradlew :app:assembleRelease
+          scripts/release_apk.sh "ci-${GITHUB_RUN_ID}"
       - uses: actions/upload-artifact@v4
         with:
           name: JAIL-android-arm64

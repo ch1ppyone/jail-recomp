@@ -1,5 +1,15 @@
 # Runtime tests
 
+Run `bash run_ci_tests.sh` from this folder on macOS, Linux or WSL. The C tests use temporary
+working directories. Install the zlib development headers and library for the localization
+test. The 11 SDL tests run when `pkg-config --exists sdl3` succeeds. The script reports when
+it skips those tests. Hardware gesture recordings are optional.
+
+The JAIL cases exercise audio routing, mouse input, timing, system dialogs, aspect ratios,
+HUD placement, language overlays and the dialogue panel. The SOP2 case compares all four
+RGBA channels against [§3.11](../../docs/usse-isa.md#311-sop2-sop2m-sop3-blend-style-sum-of-products)
+and checks SPIR-V translation without executing a shader on the GPU.
+
 These tests drive parts of the runtime directly on the host, with no game and no SDL window, and check them against
 the firmware's behaviour. Run each one from this folder. They all share the runtime's include path:
 
@@ -114,7 +124,7 @@ target registered with scene mapping, Start, 120 frames of SceneMappingRun (the 
 exit order; calls out of order are refused. No public source documents the library, so the contract is the game's.
 `-DSMART_TEST_BEFORE` runs the same sequence through the generic stub (the fail-before).
 
-    cc -O1 -g -Wall -Wno-unused-function $INC smart_test.c -o /tmp/smart_test && /tmp/smart_test
+    cc -O1 -g -Wall -Wno-unused-function $INC $(pkg-config --cflags sdl3) smart_test.c -o /tmp/smart_test && /tmp/smart_test
 
 It prints `all passed`.
 
@@ -177,7 +187,7 @@ for a user message without buttons and for a progress bar. The offline network c
 USER_CANCELED (1), psnModeSucceeded 0; online it stays OK and 1. Build as `dlg_term_test.c` below; fail-before
 against an older apputil.c: `-DAPPUTIL_UNDER_TEST='"<file>"'` (one fail per message dialog and the offline net check).
 
-    cc -O1 -g -Wall -D_GNU_SOURCE $INC -I $SDL3_INC dialog_result_test.c -o /tmp/dialog_result_test -lpthread && /tmp/dialog_result_test
+    cc -O1 -g -Wall -D_GNU_SOURCE $INC -I $SDL3_INC dialog_result_test.c headless_display.c -o /tmp/dialog_result_test -lpthread && /tmp/dialog_result_test
 
 ## The common dialogs' Term contract: `dlg_term_test.c`
 
@@ -299,7 +309,7 @@ break + continue, an if/else holding two loops (vertex and fragment), nested loo
 expected OpLoopMerge / OpSelectionMerge count and, with `SPIRV_VAL=<spirv-val>`, validate; two back edges to one header
 and a loop leaving its skip range must be refused cleanly. Before USSE-CF: 6 of the 6 new forms fail to translate.
 
-    cc -O1 -g -Wall -D_GNU_SOURCE -I ../gfx -I ../core -I ../../recompiler -I ../.. usse_cf_test.c ../gfx/usse.c ../gfx/usse_spirv.c -o /tmp/usse_cf_test -lm && /tmp/usse_cf_test
+    cc -O1 -g -Wall -D_GNU_SOURCE $INC usse_cf_test.c ../gfx/usse.c ../gfx/usse_spirv.c ../core/gaps.c headless_display.c -o /tmp/usse_cf_test -lpthread -lm && /tmp/usse_cf_test
 
 It prints `N checks, 0 failed` and `all passed` and exits 0 (`SPIRV_TMP=<dir>`: where the modules are written for the
 validator, default /tmp).
@@ -318,7 +328,7 @@ it), LiveArea, background download, store, BGM port and LoadExec against a tempo
 `jpeg_test.c` checks GetOutputInfo on its encoded picture against what its decoders write.
 
     cc -O1 -g -Wall -I ../core hle_offline_test.c -o /tmp/hle_offline_test -lm && /tmp/hle_offline_test
-    cc -O1 -g -Wall -D_GNU_SOURCE $INC -I $SDL3_INC hle_offline_glue_test.c -o /tmp/hle_offline_glue_test -lpthread -lm && /tmp/hle_offline_glue_test
+    cc -O1 -g -Wall -D_GNU_SOURCE $INC -I $SDL3_INC hle_offline_glue_test.c headless_display.c -o /tmp/hle_offline_glue_test -lpthread -lm && /tmp/hle_offline_glue_test
 
 Both print `all passed` and exit 0. The other fixtures that include apputil.c (`dlg_term_test.c`, `sysmodule_test.c`,
 `savedlg_pad_test.cpp`, `menu_pad_test.cpp`) carry a `guest_call` stub for it.
@@ -342,8 +352,8 @@ the import is not registered). It prints `all passed (4 ok)` and exits 0.
 Checks `sceSysmoduleIsLoaded` / `LoadModule` / `UnloadModule` in `runtime/core/apputil.c`: a module is loaded (0)
 only after the game loaded it, and `SCE_SYSMODULE_ERROR_UNLOADED` (0x805a1001) before that and after an unload.
 IsLoaded used to answer 0 for every module. Calls go through the `hle_apputil` table by name, so
-`-DAPPUTIL_UNDER_TEST='"<file>"'` compiles it against an older `apputil.c` for a fail-before run. Same shims and
-build line as `dlg_term_test.c`.
+`-DAPPUTIL_UNDER_TEST='"<file>"'` compiles it against an older `apputil.c` for a fail-before run. Use the
+build line for `dialog_result_test.c` with `sysmodule_test.c` in its place.
 
 ## What an unimplemented import returns: `stubret_test.c`
 
@@ -491,7 +501,7 @@ iterator for result format 1 (F32), 0, and 0 on a cube unit: format 0 must pack 
 conversions, 3 shifts, 3 ORs more than F32), a cube unit keeps the float path; `SPIRV_VAL=<spirv-val>` validates every
 module (`SPIRV_TMP=.` for a Windows spirv-val from WSL):
 
-    cc -O1 -g -Wall -D_GNU_SOURCE -I ../gfx -I ../core -I ../../recompiler -I ../.. usse_iterraw_test.c ../gfx/usse.c ../gfx/usse_spirv.c -o /tmp/usse_iterraw_test -lm && /tmp/usse_iterraw_test
+    cc -O1 -g -Wall -D_GNU_SOURCE $INC usse_iterraw_test.c ../gfx/usse.c ../gfx/usse_spirv.c ../core/gaps.c headless_display.c -o /tmp/usse_iterraw_test -lpthread -lm && /tmp/usse_iterraw_test
 
 It prints `11 checks, 0 failed` / `all passed` and exits 0 (fail-before: "+0 FToU"; with fa401fc's translator the sRGB check fails, 6 pow: it decoded a gamma texture before the pack).
 ## NP service state offline: `np_offline_test.c`
@@ -502,6 +512,6 @@ sceNpRegisterServiceStateCallback once, as cb(SIGNED_OUT, arg), at the next sceN
 state stays; not after Unregister). Before, these were generic stubs offline: the callback was never called. The test
 includes np.c with guest_call4 recorded (WSL):
 
-    cc -O1 -g -Wall -Wno-unused-function -D_GNU_SOURCE -I ../core -I ../net -I ../platform -I ../../recompiler -I ../.. np_offline_test.c -o /tmp/np_offline_test -lpthread -Wl,--unresolved-symbols=ignore-all && /tmp/np_offline_test
+    cc -O1 -g -Wall -Wno-unused-function -D_GNU_SOURCE $INC np_offline_test.c ../core/settings.c -o /tmp/np_offline_test -lpthread && /tmp/np_offline_test
 
 It prints `all passed` and exits 0 (fail-before: hle_np_offline does not exist).

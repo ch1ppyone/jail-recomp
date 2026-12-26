@@ -19,12 +19,12 @@ import sys
 from pathlib import Path
 
 from manual_reader import open_manual, manual_dir
-from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
-    QColor, QDesktopServices, QFont, QIcon, QKeyEvent, QPainter, QPen,
+    QColor, QDesktopServices, QFont, QKeyEvent, QPainter, QPen,
 )
 from PyQt6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
+    QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
     QProgressBar, QPushButton, QSizePolicy, QSlider, QStackedWidget,
     QVBoxLayout, QWidget,
@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
 
 TITLE = "PCSG00615"
 CONTENT_ID = "JP0700-PCSG00615_00-TOKYOGHOUL000001"
+WINDOW_RATIOS = ("16:9", "16:10", "21:9", "32:9")
 
 # Two modes:
 #   * from the repository: tools in nativ/, user files in data/, builds in nativ/dump/;
@@ -923,7 +924,7 @@ class Launcher(QMainWindow, GameInputs):
         self.fit.addItem("Fill (crop)", "fill")
         self.fit.currentIndexChanged.connect(self.persist)
         self.aspect = QComboBox()
-        for mode, label in enumerate(("Auto", "Native (Vita)", "16:9", "16:10")):
+        for mode, label in enumerate(("Auto", "Native (Vita)", *WINDOW_RATIOS)):
             self.aspect.addItem(label, mode)
         self.aspect.currentIndexChanged.connect(self.persist)
         self.osd = QComboBox()
@@ -1060,7 +1061,7 @@ class Launcher(QMainWindow, GameInputs):
         self.fps.setCurrentIndex(index if index >= 0 else 0)
         index = self.fit.findData(values.get("aspect", "fit"))
         self.fit.setCurrentIndex(index if index >= 0 else 0)
-        legacy = {"native": 1, "window": 0, "16:10": 3}.get(values.get("aspect_ratio"), 2)
+        legacy = {"native": 1, "window": 0, "16:10": 3, "21:9": 4, "32:9": 5}.get(values.get("aspect_ratio"), 2)
         index = self.aspect.findData(number("jail_aspect", legacy))
         self.aspect.setCurrentIndex(index if index >= 0 else 2)
         index = self.osd.findData(number("osd", 0))
@@ -1366,12 +1367,11 @@ class Launcher(QMainWindow, GameInputs):
     def pipeline_command(self, args: list[str]) -> list[str]:
         return [sys.executable, str(PIPELINE), *args]
 
-    def process_environment(self) -> "QProcessEnvironment":
-        from PyQt6.QtCore import QProcessEnvironment
+    def process_environment(self) -> QProcessEnvironment:
         env = QProcessEnvironment.systemEnvironment()
         env.insert("ATIV_DUMP", str(DUMP))
         env.insert("ATIV_PACKS", str(NATIV / "packs"))
-        env.insert("ATIV_MAC_TOOLCHAIN", str(TOOLCHAIN))
+        env.insert(TOOLCHAIN_ENV, str(TOOLCHAIN))
         env.insert("RECOMP_SETTINGS_SHARED", str(shared_settings_path()))
         env.insert("RECOMP_LOG", "1")
         env.insert("PYTHONUNBUFFERED", "1")
@@ -1496,7 +1496,7 @@ class Launcher(QMainWindow, GameInputs):
         env = os.environ.copy()
         env["JAIL_MANUAL"] = str(manual_dir(NATIV))
         env.update({"ATIV_DUMP": str(DUMP), "ATIV_PACKS": str(NATIV / "packs"),
-                    "ATIV_MAC_TOOLCHAIN": str(TOOLCHAIN),
+                    TOOLCHAIN_ENV: str(TOOLCHAIN),
                     "RECOMP_SETTINGS_SHARED": str(shared_settings_path()),
                     "RECOMP_LOG": "1", "PYTHONFAULTHANDLER": "1",
                     "PYTHONUNBUFFERED": "1"})

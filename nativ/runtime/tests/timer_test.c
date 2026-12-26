@@ -18,8 +18,6 @@
 #include <signal.h>
 #include <stdarg.h>
 #include "../core/kernel.c"
-__thread uint32_t recomp_last_pc;   /* (main.c defines it in the runtime: the write watch names the last guest pc) */
-void plat_thread_guard(void) {}   /* (platform_*.c defines it in the runtime: AUTO-01 LBP-9 stack guarantee; nothing here) */
 void ev_log(const char *kind, const char *fmt, ...) { (void)kind; (void)fmt; }   /* events.c: not linked here */
 
 /* ---- the runtime kernel.c expects (same shim set as kernel_test.c) */
@@ -41,8 +39,7 @@ void guest_time_slept(uint32_t us) { (void)us; }
 void display_vblank_callbacks(void) {}
 uint32_t io_guest_fd(int fd) { return (uint32_t)fd + 0x100; }
 void plat_random(void *buf, size_t n) { for (size_t i = 0; i < n; i++) ((unsigned char *)buf)[i] = (unsigned char)rand(); }
-static GuestFn guest_fns[32];
-GuestFn guest_lookup(uint32_t a) { return a >= 0x1000 && a < 0x1000 + 32 * 4 ? guest_fns[(a - 0x1000) / 4] : 0; }
+#include "guest_fns.h"
 
 static int checks = 0, fails = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)

@@ -13,12 +13,8 @@
  * it succeeds and emits a module. The GPU's rendered output is then validated on the game itself
  * by the accepted reference frame (vitarecomp check).
  *
- * The oracle pins the OBSERVED contract, not the ISA doc's packed-word write: Q12-05 measured on
- * the real title that writing the packed word's bytes 1-3 (the doc's and Vita3K's SOP2 handler
- * reading) corrupts this title's rendering (full-screen green overlay via the interpreter too),
- * while exec_sop2's byte-0 read/write renders the accepted reference. The semantic divergence is
- * an open investigation recorded in docs/progress.md (Q12-05) -- this fixture locks the behaviour
- * both backends must share meanwhile.
+ * The oracle follows docs/usse-isa.md §3.11 for all four packed channels. The historical
+ * Q12-05 fixture checked a byte-0 workaround for one title and missed alpha and colour errors.
  *
  * Build and run: see README.md in this directory (one cc line, run from this folder).
  */
@@ -106,21 +102,15 @@ static void build_gxp(uint64_t insn) {
 	(void)0;
 }
 
-/* ---- the OBSERVED SOP2 contract (usse.c's exec_sop2 as-built), computed from scratch ----
- *
- * read_i32(.., 0) takes byte 0 of each U8 operand word and raw-negates it for src1_mod (negabs&1);
- * u8_unpack then reads that 32-bit read value's four bytes; exec_sop2's float complement applies
- * on top (the observed double modification); u8_pack4(out) is computed in full but only byte 0
- * reaches the destination word (write_raw_lane's lane-0 insert), bytes 1-3 preserved (0 here).
- * Q12-05's A/B measured that writing all four packed bytes (docs/usse-isa.md §3.11 and Vita3K's
- * SOP2 handler) breaks this title's rendering; the divergence stays an open investigation. */
+/* §3.11: unpack R, G, B, A; src1_mod complements each normalized channel once. */
 static uint32_t expect_sop2(uint32_t w1, uint32_t w2, int csel1, int cmod1, int csel2, int cmod2,
                             int asel1, int amod1, int asel2, int amod2, int src1_mod, int cop, int aop) {
-	uint32_t v1 = w1 & 0xFF, v2 = w2 & 0xFF;
-	if (src1_mod) v1 = (uint32_t)(-(int32_t)v1);   /* read_i32's negabs&1 raw negate */
-	double s1[4] = {(v1 & 0xFF) / 255.0, ((v1 >> 8) & 0xFF) / 255.0, ((v1 >> 16) & 0xFF) / 255.0, ((v1 >> 24) & 0xFF) / 255.0};
-	double s2[4] = {(v2 & 0xFF) / 255.0, ((v2 >> 8) & 0xFF) / 255.0, ((v2 >> 16) & 0xFF) / 255.0, ((v2 >> 24) & 0xFF) / 255.0};
-	if (src1_mod) for (int k = 0; k < 4; k++) s1[k] = 1 - s1[k];   /* exec_sop2's complement */
+	double s1[4], s2[4];
+	for (int k = 0; k < 4; k++) {
+		s1[k] = ((w1 >> (8 * k)) & 0xff) / 255.0;
+		s2[k] = ((w2 >> (8 * k)) & 0xff) / 255.0;
+		if (src1_mod) s1[k] = 1 - s1[k];
+	}
 	double out[4];
 	for (int k = 0; k < 3; k++) {
 		double f1 = csel1 == 1 ? s1[k] : csel1 == 2 ? s2[k] : csel1 == 3 ? s1[3] : csel1 == 4 ? s2[3] : 0;
@@ -143,7 +133,7 @@ static uint32_t expect_sop2(uint32_t w1, uint32_t w2, int csel1, int cmod1, int 
 		double v = out[k] < 0 ? 0 : out[k] > 1 ? 1 : out[k];
 		packed |= (uint32_t)(v * 255.0 + 0.5) << (8 * k);
 	}
-	return packed & 0xFF;   /* byte 0 lands in the destination word; bytes 1-3 are preserved (0 here) */
+	return packed;
 }
 
 struct Case { const char *name; int csel1, cmod1, csel2, cmod2, asel1, amod1, asel2, amod2, src1_mod, cop, aop, count; uint32_t w1, w2; };
@@ -157,6 +147,7 @@ int main(void) {
 		{"src1.rgb*src1 + src2.rgb*src2, add",        1, 0,    2, 0,  1, 0,  2, 0, 0,  0,  0, 0, 0x40201008, 0x306090C0},
 		{"src-alpha blend (a1*s1 + (1-a2)*s2), add",  3, 0,    4, 1,  1, 0,  1, 1, 0,  0,  0, 0, 0xFF804020, 0x400000C0},
 		{"complemented s1, subtract, max",            1, 0,    2, 0,  2, 0,  1, 1, 1,  1,  3, 0, 0x10203040, 0x50607080},
+		{"1 - s1, unit factor, no s2",               0, 1,    0, 0,  0, 1,  0, 0, 1,  0,  0, 0, 0x12345678, 0x00000000},
 		{"zero factors, min, a=0",                    0, 0,    0, 0,  0, 0,  0, 0, 0,  2,  0, 0, 0x90A0B0C0, 0xD0E0F000},
 		{"s1.aaa factor into rgb, repeat 2",          3, 1,    3, 1,  1, 0,  1, 0, 0,  0,  0, 1, 0x20406080, 0x10305070},
 	};
@@ -187,12 +178,12 @@ int main(void) {
 			ck(code[0].dst.bank == BK_TEMP && code[0].s1.bank == BK_TEMP && code[0].s2.bank == BK_TEMP &&
 			   code[0].dst.num == 4 && code[0].s1.num == 8 && code[0].s2.num == 12, what,
 			   (unsigned long long)code[0].dst.num, 4);
-			printf("    decoded: raw=%#llx args=%#x/%#x/%#x/%#x s1.negabs=%#x mask=%#x reps=%u mode=%u\n",
+			printf("    decoded: raw=%#llx args=%#x/%#x/%#x/%#x src1_mod=%#x mask=%#x reps=%u mode=%u\n",
 			       (unsigned long long)code[0].raw, code[0].args[0], code[0].args[1], code[0].args[2], code[0].args[3],
-			       code[0].s1.negabs, code[0].mask, code[0].reps, code[0].repmode);
+			       code[0].sub3, code[0].mask, code[0].reps, code[0].repmode);
 		}
 
-		/* 2. the interpreter must match the observed-contract oracle (bytes in, byte-0 word out) */
+		/* 2. Check the packed RGBA result against an independent reference. */
 		UsseInst inst; memset(&inst, 0, sizeof inst);
 		UsseDraw draw; memset(&draw, 0, sizeof draw);
 		for (int r = 0; r <= (c->count ? 1 : 0); r++) {

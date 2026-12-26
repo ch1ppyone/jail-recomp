@@ -34,6 +34,7 @@
 static uint64_t fios_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
 void io_read_note(int64_t n, uint64_t us, int archive);   /* io.c */
 void host_path_fold(char *buf, size_t root_len);   /* io.c */
+void jail_localize_read(char *hp, size_t cap);    /* io.c */
 static const char *root(void) { return getenv("RECOMP_FS") ? getenv("RECOMP_FS") : "fs"; }
 static const char *fios_path(uint32_t gp, char *buf, size_t n) {
 	const char *p = (char *)G(gp);
@@ -146,6 +147,7 @@ static int open_file(uint32_t path, uint32_t params) {
 	if (fl & 8) mode |= O_CREAT; if (fl & 16) mode |= O_TRUNC; if (fl & 4) mode |= O_APPEND;
 	extern int guest_path_readonly(const char *);   /* (io.c: app0 is read-only, as on the console) */
 	if ((mode & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) && guest_path_readonly(hp)) { fprintf(stderr, "    fios open for writing %s: refused (app0 is read-only)\n", (char *)G(path)); return -1; }
+	if (mode == O_RDONLY) jail_localize_read(hp, sizeof hp);
 	int fd = open(hp, mode, 0644);
 	fprintf(stderr, "    fios open %s -> %s%s\n", (char *)G(path), hp, fd < 0 ? " (not found)" : "");
 	if (fd < 0) return -1;
@@ -223,6 +225,7 @@ static void put_stat(uint32_t out, struct stat *st) {
 }
 static void h_stat_sync(Cpu *c) {   /* (attr, path, stat) */
 	char hp[1024]; struct stat st; fios_path(A1, hp, sizeof hp);
+	jail_localize_read(hp, sizeof hp);
 	PsEntry *e = ps_find(A1, 0, 0);
 	if (e || ps_find(A1, 0, 1)) { if (A2) { memset(G(A2), 0, 64); if (e) WR64(A2, e->size); else WR32(A2 + 32, 1); } RET(0); return; }
 	if (stat(hp, &st)) { RET(FIOS_ERROR_BAD_PATH); return; }
@@ -232,27 +235,24 @@ static void h_stat_sync(Cpu *c) {   /* (attr, path, stat) */
 static void h_fh_stat_sync(Cpu *c) { Handle *h = handle(A1); struct stat st;
 	if (h && h->mem) { memset(G(A2), 0, 64); WR64(A2, (uint64_t)h->size); RET(0); return; }
 	if (!h || fstat(h->fd - 1, &st)) { RET(FIOS_ERROR_BAD_HANDLE); return; } put_stat(A2, &st); RET(0); }
-static int exists(uint32_t path, int dir) {
-	if (ps_find(path, 0, dir)) return 1;
+static int exists(uint32_t path, int dir, int log) {
 	char hp[1024]; struct stat st; fios_path(path, hp, sizeof hp);
-	return !stat(hp, &st) && (dir ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode));
+	if (!dir) jail_localize_read(hp, sizeof hp);
+	int found = ps_find(path, 0, dir) || (!stat(hp, &st) && (dir ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)));
+	if (log) fprintf(stderr, "    fios exists %s -> %s: %d\n", (char *)G(path), hp, found);
+	return found;
 }
 static int64_t file_size(uint32_t path) {
 	PsEntry *e = ps_find(path, 0, 0);
 	if (e) return (int64_t)e->size;
 	char hp[1024]; struct stat st; fios_path(path, hp, sizeof hp);
+	jail_localize_read(hp, sizeof hp);
 	return stat(hp, &st) || !S_ISREG(st.st_mode) ? (int32_t)FIOS_ERROR_BAD_PATH : st.st_size;
 }
-static void h_exists(Cpu *c, int dir) {   /* (attr, path) -> bool: the answer is the return value */
-	char hp[1024]; fios_path(A1, hp, sizeof hp);
-	int e = exists(A1, dir);
-	fprintf(stderr, "    fios exists %s -> %s: %d\n", (char *)G(A1), hp, e);
-	RET(e);
-}
-static void h_file_exists(Cpu *c) { h_exists(c, 0); }
+static void h_file_exists(Cpu *c) { RET(exists(A1, 0, 1)); }
 /* the asynchronous forms: (attr, path, *out) -> op */
-static void h_file_exists_op(Cpu *c) { int e = exists(A1, 0); if (A2) WR8(A2, (uint8_t)e); RET(op_done(0, 0, 0)); }
-static void h_dir_exists_op(Cpu *c) { int e = exists(A1, 1); if (A2) WR8(A2, (uint8_t)e); RET(op_done(0, 0, 0)); }
+static void h_file_exists_op(Cpu *c) { int e = exists(A1, 0, 0); if (A2) WR8(A2, (uint8_t)e); RET(op_done(0, 0, 0)); }
+static void h_dir_exists_op(Cpu *c) { int e = exists(A1, 1, 0); if (A2) WR8(A2, (uint8_t)e); RET(op_done(0, 0, 0)); }
 static void h_file_size_op(Cpu *c) { int64_t n = file_size(A1); if (A2 && n >= 0) WR64(A2, (uint64_t)n); RET(op_done(n < 0 ? n : 0, 0, 0)); }
 static void h_file_size_sync(Cpu *c) { RET64(file_size(A1)); }
 /* (attr, path, buf, length (stack), offset (stack)) -> op / bytes read */
@@ -274,7 +274,7 @@ static void h_archive_mount(Cpu *c) {
 	RET(k < 0 ? FIOS_ERROR_BAD_PATH : 0);
 }
 static void h_archive_buffer_size(Cpu *c) { RET64(0x10000); }   /* (attr, archive path, params): our index lives on the host */
-static void h_dir_exists(Cpu *c) { h_exists(c, 1); }
+static void h_dir_exists(Cpu *c) { RET(exists(A1, 1, 1)); }
 static void h_file_delete(Cpu *c) {
 	extern int guest_path_readonly(const char *);
 	char hp[1024]; fios_path(A1, hp, sizeof hp);
@@ -304,6 +304,7 @@ static void h_dh_read_sync(Cpu *c) {
 	do e = readdir(h->dir); while (e && e->d_name[0] == '.');
 	if (!e) { RET(0x80820001u); return; }   /* end of directory */
 	char full[1280]; struct stat st; snprintf(full, sizeof full, "%s/%s", h->path, e->d_name);
+	jail_localize_read(full, sizeof full);
 	stat(full, &st);
 	memset(G(A2), 0, 0x110);
 	WR64(A2, (uint64_t)st.st_size); WR32(A2 + 8, S_ISDIR(st.st_mode) ? 1 : 0);

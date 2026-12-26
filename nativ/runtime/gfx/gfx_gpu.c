@@ -2527,7 +2527,6 @@ static PipeEntry *get_pipeline(const GfxDraw *d, const ShaderEntry *vs, const Sh
 static float jail_k = 1.f;
 static GfxTarget scene_target; static int scene_first_draw, scene_soft;
 #include "jail_hud.h"
-#include "jail_create.h"
 
 /* ---------------------------------------------------------------- depth/stencil buffers, per surface address
  * One depth texture per depth/stencil surface address (ds_data; the colour address for an old
@@ -6055,7 +6054,6 @@ void gfx_gpu_draw(const GfxDraw *d) {
             fprintf(stderr,"JT %llu %llu %.1f %.1f %.1f %.1f\n",(unsigned long long)display_frames(),(unsigned long long)plat_now_us(),p[0],p[1],p[4]*1024,p[5]*408);
         }
         extern void jail_pc_sprite(uint64_t,int,int,int,int,unsigned,float);
-        if(d->tex[0].width==280 && d->tex[0].height==64 && jail_create_state()==JC_WRITING) jail_create_prompt();
         const float *v=(const float*)G(d->stream[0]);
         /* Only the 31 px HP fill, never its 34 px track or delayed trail. */
         if(d->tex[0].width==1024 && d->tex[0].height==40 &&

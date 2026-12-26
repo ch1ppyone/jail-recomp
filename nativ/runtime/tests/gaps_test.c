@@ -7,9 +7,8 @@
  * picture (a magenta texture) before anyone read the log. Synthetic: made-up formats, names and USSE words, no game data.
  *
  *   I="-I ../core -I ../gfx -I ../audio -I ../media -I ../input -I ../net -I ../ui -I ../platform -I ../debug -I ../../recompiler -I ../.."
- *   cc -O1 -g -w -D_GNU_SOURCE $I gaps_test.c -o /tmp/gaps_test -lm -lpthread -Wl,--unresolved-symbols=ignore-all && /tmp/gaps_test
+ *   cc -O1 -g -Wall -D_GNU_SOURCE $I gaps_test.c -o /tmp/gaps_test -lm -lpthread && /tmp/gaps_test
  * Fail-before for the site: -DUSSE_C='"<615d3fd's usse.c>"' (decodes I8MAD2 as a no-op without a word).
- * (the unresolved symbols are usse.c's guest-memory helpers, which decode_one never reaches)
  */
 #include <stdio.h>
 #include <stdlib.h>

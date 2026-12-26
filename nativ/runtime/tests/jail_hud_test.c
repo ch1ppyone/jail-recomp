@@ -38,6 +38,12 @@ int main(void) {
     for (spread=0; spread<=100; spread+=5) {
         float k=ratios[i];
         jail_hud_begin(k,123);
+        vertices[37]=544;
+        Placement panel=place(k,1024,128,427,0);
+        float top=427.f/544, scale=fminf(1,k);
+        assert(fabsf(panel.dy+panel.y*top-((1-scale)/2+scale*top))<1e-5f);
+        assert(fabsf(panel.dy+panel.y-1)<1e-5f);
+        vertices[37]=0;
         place(k,1024,240,0,0);
         jail_hud_begin(k,123);
         Placement name=place(k,256,64,5,0), hp=place(k,1024,40,8,0);

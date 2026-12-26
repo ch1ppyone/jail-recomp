@@ -10,7 +10,7 @@ extern "C" int jail_pad_sony(void);
 extern "C" int jail_render_width(int);
 extern "C" void jail_resize(int mode);
 namespace jail_menu {
-enum Row { Resume, Resolution, Aspect, Hud, Rate, Antialias, Filtering, Sharpness, Typeface, Size, Tracking, Volume, Fullscreen, Fps, HD, Classic, Prompts, Clicks, Shoulders, Mode, Confirm, BgmGain, VoiceGain, EffectsGain, Leveling, Samples, Saturation, Contrast, Opacity, Reading, History, Rumble, PadTarget, PadApply, Count };
+enum Row { Resume, Resolution, Aspect, Hud, Rate, Antialias, Filtering, Sharpness, Typeface, Size, Tracking, Volume, Fullscreen, Fps, HD, Classic, Prompts, Clicks, Shoulders, Mode, Confirm, BgmGain, VoiceGain, EffectsGain, Leveling, Samples, Saturation, Contrast, Opacity, Reading, History, Rumble, PadTarget, PadApply, GameLanguage, Count };
 static ImFont *body, *bold, *display;
 
 enum class LanguageId { RU, EN, JP };
@@ -19,6 +19,8 @@ static const char *tr(const char *ru, const char *en, const char *jp) {
     return menu_language == LanguageId::JP ? jp : menu_language == LanguageId::RU ? ru : en;
 }
 static int selected, page, pad_target;
+static const char *const game_languages[] = {"RU", "EN", "JP", "PT-BR", "ES", "FR", "DE", "IT", "ZH-CN", "KO"};
+constexpr int language_count = sizeof game_languages / sizeof *game_languages;
 static float focus;
 
 static ImFont *load(ImGuiIO &io, const char *path, ImFont *fallback) {
@@ -103,6 +105,11 @@ static int read_value(int row) {
 	char buf[20];
     if (row>=BgmGain && row<=Leveling) return jail_audio_percent(row-BgmGain);
     switch (row) {
+    case GameLanguage: {
+        const int fallback = std::getenv("JAIL_PROFILE") ? 0 : 2;  // Private profile RU, release JP.
+        int lang = settings_int("jail_game_language",fallback);
+        return lang >= 0 && lang < language_count ? lang : fallback;
+    }
     case Rumble: return clamp(settings_int("jail_rumble",65),0,100);
     case PadTarget: return pad_target;
     case Opacity: return clamp(settings_int("jail_panel",100),0,100);
@@ -151,6 +158,7 @@ static void change(int row, int dir) {
         set_frame_rate(hd?60:30);
         return;
     }
+    case GameLanguage: settings_set_int("jail_game_language",(value+dir+language_count)%language_count); break;
     case Rumble: settings_set_int("jail_rumble",clamp(value+dir*5,0,100)); jail_pad_test();break;
     case PadTarget: pad_target=(pad_target+dir+PADB_N+1)%(PADB_N+1); return;
     case PadApply:
@@ -268,7 +276,7 @@ struct Canvas {
 			line(x-7,y-7,x+7,y-7,c,2); line(x,y-7,x,y+7,c,2);
 			line(x-3,y+7,x+3,y+7,c); line(x-7,y-7,x-7,y-4,c); line(x+7,y-7,x+7,y-4,c);
 			break;
-		case Opacity: case Reading: case History: case Size:
+		case GameLanguage: case Opacity: case Reading: case History: case Size:
 			label(bold,15,x-5,y+1,"A",c,.5f); label(bold,21,x+6,y-1,"A",c,.5f);
 			break;
 		case Tracking:

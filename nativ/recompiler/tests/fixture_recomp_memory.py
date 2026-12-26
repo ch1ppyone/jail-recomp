@@ -16,7 +16,7 @@ PASS: the working tree's output (.h, every _partN.c, the tables .c) is byte-iden
 working tree's peak RSS is at most half the old one's (measured in each child: getrusage ru_maxrss).
 Before (the old emitter run as the working tree: --as-new <old recomp.py>): the memory check FAILS.
 
-Run (Linux/WSL, capstone):  python3 fixture_recomp_memory.py [--groups N] [--old <recomp.py>] [--as-new <recomp.py>]
+Run (Linux/WSL/macOS, capstone):  python3 fixture_recomp_memory.py [--groups N] [--old <recomp.py>] [--as-new <recomp.py>]
 --old defaults to `git show b537bc3^:recompiler/recomp.py` (the emitter before BUILD-02's change).
 """
 import json, os, resource, struct, subprocess, sys, tempfile
@@ -110,7 +110,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(recomp)))
 try:
     runpy.run_path(recomp, run_name="__main__")
 finally:
-    print("PEAK_KB", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, file=sys.stderr)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        peak //= 1024  # Darwin reports bytes. Linux reports KiB.
+    print("PEAK_KB", peak, file=sys.stderr)
 """
 
 
@@ -147,7 +150,7 @@ def main():
         ("gap functions found", "functions in gaps" in sn),
         ("second entries emitted", f"fn_{0x81000000 + A_ALT + 2:08x}" in fn["g.c"].decode()),
         ("no scratch file left", not any(f.endswith(".tmp") for f in fn)),
-        (f"peak RSS {pn // 1024} MB <= half of the old {po // 1024} MB", pn * 2 <= po),
+        (f"peak RSS {pn // 1024} MiB <= half of the old {po // 1024} MiB", pn * 2 <= po),
     ]
     for what, ok in checks:
         print(("PASS  " if ok else "FAIL  ") + what)

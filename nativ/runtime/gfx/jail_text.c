@@ -21,21 +21,26 @@ static struct {
     Quad line[MAX_LINE];
 } text;
 
-static int story_panel(const GfxDraw *d,Emit emit) {
+static int story_panel(const GfxDraw *d,const GfxTarget *target,Emit emit) {
     if(d->vprog!=0x8132b3a4 || d->count!=4 || d->stride[0]!=sizeof(Vertex) ||
+       target->width!=960 || target->height!=544 ||
        !d->stream[0] || !d->indices || d->tex[0].width!=1024 || d->tex[0].height!=128)return 0;
     for(int i=0;i<4;i++)if((d->index_format?RD32(d->indices+4*i):RD16(d->indices+2*i))>=4)return 0;
     const Vertex *src=(const Vertex*)G(d->stream[0]);
-    if(src->x!=0 || src->y!=427 || src[1].x!=960 || src[2].y!=538)return 0;
+    if(src->x!=0 || src->y!=427 || src[1].x!=960 || src[2].y!=538 || src[3].y!=538)return 0;
     panel_frame=display_frames();
     int opacity=settings_int("jail_panel",100);
-    if(opacity>=100)return 0;
+    if(opacity>100)opacity=100;
     if(opacity<0)opacity=0;
     static uint32_t scratch;
     if(!scratch)scratch=guest_alloc(4*sizeof(Vertex),64);
     if(!scratch)return 0;
     Vertex *dst=(Vertex*)G(scratch);
     memcpy(dst,src,4*sizeof(Vertex));
+    /* Keep the y=427 input anchor. End on the last texel centre so scaled
+     * filtering never blends the six filled rows with transparent padding. */
+    dst[2].y=dst[3].y=target->height;
+    dst[2].v=dst[3].v=src[2].v-.5f/d->tex[0].height;
     for(int i=0;i<4;i++) dst[i].colour=(src[i].colour&0xffffffu)|((((src[i].colour>>24)*opacity+50)/100)<<24);
     GfxDraw copy=*d;
     copy.stream[0]=scratch;
@@ -101,7 +106,6 @@ static int cell_for(const GfxDraw *d, const GfxTarget *target) {
 
 #ifdef RECOMP_JAIL_TEXT
 #include "jail_dialog_capture.h"
-#include "jail_slots_capture.h"
 #endif
 int jail_text_draw(const GfxDraw *d, const GfxTarget *target, Emit emit) {
 	if (!text.checked) {
@@ -115,14 +119,14 @@ int jail_text_draw(const GfxDraw *d, const GfxTarget *target, Emit emit) {
 #ifdef RECOMP_JAIL_TEXT
 	static int dialogs=-1;
 	if (dialogs<0) dialogs=!getenv("RECOMP_STOCK_MENU") && !getenv("RECOMP_NO_MENU");
-	if (dialogs) { dialog_draw(d,target,cell); slots_draw(d,target,cell); }
+	if (dialogs) dialog_draw(d,target,cell);
 #endif
 	if (text.length) {
 		const Vertex *last = text.line[text.length-1].vertices;
 		if (cell==-1 || (cell==STOCK_GLYPH)!=(text.line[0].cell==STOCK_GLYPH) || text.length==MAX_LINE ||
 		    ((const Vertex*)G(d->stream[0]))->y != last[0].y || ((const Vertex*)G(d->stream[0]))->colour != last[0].colour || fabsf(((const Vertex*)G(d->stream[0]))->x-last[1].x)>1.0f) jail_text_flush(emit);
 	}
-	if (cell==-1 && story_panel(d,emit))return 1;
+	if (cell==-1 && story_panel(d,target,emit))return 1;
 	if (cell==-1) return 0;
 	Quad *q = &text.line[text.length++];
 	q->draw = *d;

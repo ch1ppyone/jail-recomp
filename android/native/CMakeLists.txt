@@ -77,6 +77,7 @@ set(NATIV_SOURCES
     runtime/core/kernel.c
     runtime/core/metrics.c
     runtime/core/settings.c
+    runtime/core/jail_audio.c
     runtime/core/hooks.c
     runtime/gfx/gxp_index.c
     runtime/gfx/gpu.c
@@ -88,6 +89,7 @@ set(NATIV_SOURCES
     runtime/gfx/gfx_soft.c
     runtime/gfx/gfx_gpu.c
     runtime/gfx/gfx_dispatch.c
+    runtime/gfx/jail_text.c
     runtime/gfx/guestwatch.c
     runtime/gfx/gpulock.c
     runtime/gfx/post.c
@@ -192,7 +194,7 @@ set(INCLUDES
 target_include_directories(main PRIVATE ${INCLUDES})
 target_compile_features(main PRIVATE c_std_11 cxx_std_17)
 target_compile_options(main PRIVATE -O2 -ffp-contract=off -w -fPIC)
-target_compile_definitions(main PRIVATE _FILE_OFFSET_BITS=64)
+target_compile_definitions(main PRIVATE _FILE_OFFSET_BITS=64 RECOMP_JAIL_TEXT)
 # The pack's RUN_ENV. The Android wrapper may override RECOMP_GAME_LANG at launch.
 target_compile_definitions(main PRIVATE "RECOMP_BUILTIN_ENV=\"RECOMP_GAME_LANG=en_us\"")
 

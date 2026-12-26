@@ -32,6 +32,7 @@ void gwatch_read_open(uint32_t addr, uint32_t len) { (void)addr; (void)len; }
 int net_online(void) { return 0; }
 const char *net_online_needs(void) { return ""; }
 int overlay_draws_hud(void) { return 0; }
+int window_host_locale(char *lang, int nl, char *country, int nc) { (void)lang; (void)nl; (void)country; (void)nc; return 0; }
 void overlay_toast_titled(const char *title, const char *body, double seconds) { (void)title; (void)body; (void)seconds; }
 void plat_random(void *buf, size_t n) { memset(buf, 0x5a, n); }
 const char *settings_str(const char *key, const char *def, char *buf, int bufsize) { (void)key; (void)buf; (void)bufsize; return def; }
@@ -44,6 +45,46 @@ static void check(const char *what, int ok) {
 	printf("%-58s %s\n", what, ok ? "ok" : "FAILED");
 	if (!ok) fails++;
 }
+
+#ifdef RECOMP_JAIL_TEXT
+/* A clean JAIL profile must be writable without an overlay or synthetic input. */
+static void jail_save(void) {
+	char root[] = "/tmp/jail-save-XXXXXX";
+	if (!mkdtemp(root) || setenv("RECOMP_FS", root, 1) || setenv("RECOMP_TITLE", "PCSG00615", 1)) {
+		check("set up isolated JAIL profile", 0);
+		return;
+	}
+	uint8_t memory[256] = {0}, slot[SLOT_PARAM_SIZE];
+	recomp_mem = memory;
+	Cpu cpu = {0};
+	h_save_slot_create(&cpu);
+	check("create slot zero directly", !cpu.r[0] && slot_read(0, slot));
+	WR32(64, 128); WR32(68, 160); WR32(72, 4); WR32(88, 1);
+	memcpy(G(160), "JAIL", 4);
+	char path[128];
+	const char *files[] = {"system.bin", "data.bin"};
+	for (int i = 0; i < 2; i++) {
+		strcpy((char *)G(128), files[i]);
+		cpu.r[0] = 0; cpu.r[1] = 64; cpu.r[2] = 1;
+		h_save_data_save(&cpu);
+		snprintf(path, sizeof path, "%s/savedata0/%s", root, files[i]);
+		FILE *f = fopen(path, "rb");
+		char data[4];
+		check(files[i], !cpu.r[0] && f && fread(data, 1, 4, f) == 4 && !memcmp(data, "JAIL", 4));
+		if (f) fclose(f);
+		unlink(path);
+	}
+	strcpy((char *)G(128), ".");
+	h_save_data_save(&cpu);
+	check("report host write failure to the game", cpu.r[0] == 0x80100600u);
+	slot_marker(0, path, sizeof path);
+	unlink(path);
+	snprintf(path, sizeof path, "%s/savedata0", root);
+	rmdir(path);
+	rmdir(root);
+	recomp_mem = NULL;
+}
+#endif
 
 int main(void) {
 	Cpu cpu = {0};
@@ -76,24 +117,7 @@ int main(void) {
 	check("in-use simple-dialog Term returns 0 and closes", cpu.r[0] == 0 && !dialog_open[DLG_MSG]);
 
 #ifdef RECOMP_JAIL_TEXT
-	jail_create_prompt();
-	check("ordinary game prompts leave profile creation idle", jail_create_state() == JC_IDLE);
-	create_move(JC_IDLE, JC_ASK);
-	jail_create_continue();
-	check("continue cannot approve a pending write", jail_create_state() == JC_ASK);
-	jail_create_accept();
-	check("approval releases the write", jail_create_state() == JC_WRITING);
-	jail_create_prompt();
-	check("guest confirmation becomes the success card", jail_create_state() == JC_READY);
-	jail_create_continue();
-	check("continue sends a bounded guest press", jail_create_input(110) && jail_create_input(113)
-	      && !jail_create_input(114) && jail_create_state() == JC_IDLE);
-	create_move(JC_IDLE, JC_WRITING);
-	jail_create_fallback();
-	check("missing confirmation restores game controls", jail_create_state() == JC_IDLE);
-	create_move(JC_IDLE, JC_ERROR);
-	jail_create_prompt();
-	check("a failed write cannot turn into success", jail_create_state() == JC_ERROR);
+	jail_save();
 #endif
 	if (fails) { printf("%d checks FAILED\n", fails); return 1; }
 	printf("all passed\n");

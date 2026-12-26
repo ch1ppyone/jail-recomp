@@ -870,20 +870,7 @@ static uint32_t test_lane_spv(Spv *s, uint32_t raw, int type, int cmpsel) {
 static uint32_t read_word(Gen *g, const UOperand *o, int off, int *ok);
 static void write_word(Gen *g, const UOperand *o, int off, uint32_t v, int *ok);
 static uint32_t ubits(Spv *s, uint32_t w, int shift, int bits);
-/* SOP2 (usse.c's exec_sop2, docs/usse-isa.md §3.11): blend-style sum of products -- read as
- * usse.c's read_i32(.., 0): component 0 of the U8 operand words (with src1_mod's raw negate on
- * the read, then the float complement below -- exec_sop2's double modification, mirrored), the
- * read value's four bytes unpacked to 0..1 floats (u8_unpack), csel/cmod-selected factors times
- * each own source, combined by cop (0 add, 1 sub, 2 min, 3 max), alpha likewise with asel/amod
- * and aop, packed (u8_pack4's clamp01(v) * 255 + 0.5 truncated) and written as byte 0 of the
- * destination word only (write_raw_lane's insert_lane lane 0), bytes 1-3 preserved.
- *
- * Byte 0 only is the OBSERVED working contract: Q12-05's synthetic oracle (runtime/tests/
- * usse_sop2_test.c) and an A/B on the real title measured that writing the packed word's bytes
- * 1-3 (the ISA doc's and Vita3K's SOP2 handler reading) corrupts this title's rendering (a
- * full-screen green overlay; the same change through the interpreter), while byte-0 writes render
- * the accepted reference. The wider per-lane read/write convention divergence is an open
- * investigation (docs/progress.md, Q12-05), not settled here. */
+/* SOP2 (§3.11) reads and writes whole RGBA words. Apply src1_mod once to unpacked channels. */
 static uint32_t sop2_cop(Spv *s, int cop, uint32_t x, uint32_t y) {
 	switch (cop & 3) {
 	case 0: return fop2(s, SpvOpFAdd, x, y);
@@ -902,7 +889,7 @@ static void emit_sop2(Gen *g, const UOp *op, int *ok) {
 		int off1 = slot_off(g, op->repmode, op->s1.bank, r, unit, 1, ok);
 		int off2 = slot_off(g, op->repmode, op->s2.bank, r, unit, 2, ok);
 		int offd = slot_off(g, op->repmode, op->dst.bank, r, unit, 3, ok);
-		uint32_t w1 = read_word(g, &op->s1, off1, ok), w2 = read_word(g, &op->s2, off2, ok);   /* read_i32(.., 0): byte 0, src1_mod's raw negate included */
+		uint32_t w1 = read_word(g, &op->s1, off1, ok), w2 = read_word(g, &op->s2, off2, ok);
 		if (!*ok) return;
 		uint32_t c1[3], c2[3], a1, a2;
 		for (int k = 0; k < 3; k++) {
@@ -911,7 +898,7 @@ static void emit_sop2(Gen *g, const UOp *op, int *ok) {
 		}
 		a1 = fop2(s, SpvOpFDiv, result1(s, &s->func, SpvOpConvertUToF, t_float(s), ubits(s, w1, 24, 8)), c_float(s, 255.0f));
 		a2 = fop2(s, SpvOpFDiv, result1(s, &s->func, SpvOpConvertUToF, t_float(s), ubits(s, w2, 24, 8)), c_float(s, 255.0f));
-		if (op->s1.negabs & 1) {
+		if (op->sub3) {
 			for (int k = 0; k < 3; k++) c1[k] = fop2(s, SpvOpFSub, c_float(s, 1.0f), c1[k]);
 			a1 = fop2(s, SpvOpFSub, c_float(s, 1.0f), a1);
 		}
@@ -934,7 +921,7 @@ static void emit_sop2(Gen *g, const UOp *op, int *ok) {
 			uint32_t v = sop2_cop(s, op->sub2, fop2(s, SpvOpFMul, f1, a1), fop2(s, SpvOpFMul, f2, a2));
 			out = uop2(s, SpvOpBitwiseOr, out, uop2(s, SpvOpShiftLeftLogical, sop2_pack(s, v), c_uint(s, 24)));
 		}
-		write_word(g, &op->dst, offd, out, ok);   /* byte 0 only: write_raw_comp's lane-0 insert, bytes 1-3 preserved */
+		write_word(g, &op->dst, offd, out, ok);
 	}
 }
 /* VMOV: raw lanes, as usse.c's exec_vmov -- sub==0 a plain move, otherwise a conditional select

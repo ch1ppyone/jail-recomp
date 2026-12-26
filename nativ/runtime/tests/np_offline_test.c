@@ -10,7 +10,7 @@
  * its offline path and sat behind a cleared screen. Fail-before: hle_np_offline does not exist (does not compile).
  *
  * Run (WSL, from this folder):
- *   cc -O1 -g -Wall -Wno-unused-function -D_GNU_SOURCE -I ../core -I ../net -I ../platform -I ../../recompiler -I ../.. np_offline_test.c -o /tmp/np_offline_test -lpthread -Wl,--unresolved-symbols=ignore-all && /tmp/np_offline_test
+ *   cc -O1 -g -Wall -Wno-unused-function -D_GNU_SOURCE -I ../core -I ../net -I ../platform -I ../../recompiler -I ../.. np_offline_test.c ../core/settings.c -o /tmp/np_offline_test -lpthread && /tmp/np_offline_test
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -33,6 +33,14 @@ uint32_t guest_call4(Cpu *parent, uint32_t fn, uint32_t a0, uint32_t a1, uint32_
 }
 
 #include "../net/np.c"
+
+/* Referenced by the online table. Offline callbacks must never use it. */
+int net_online(void) { return 0; }
+int ov_on(void) { abort(); }
+void m2_online_start(const char *id) { abort(); }
+int bmsg_send(const char to[16], const uint8_t from[36], const uint8_t *data, size_t n) { abort(); }
+int bmsg_poll(uint8_t from[36], uint8_t *data, size_t cap) { abort(); }
+uint32_t guest_alloc(uint32_t size, uint32_t align) { abort(); }
 
 static int fails;
 static void check(const char *what, int ok) { printf("%-70s %s\n", what, ok ? "ok" : "FAILED"); if (!ok) fails++; }

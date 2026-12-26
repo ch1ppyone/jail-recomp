@@ -65,6 +65,49 @@ static const char *host_path_s(const char *p, char *buf, size_t n) {
 	return buf;
 }
 static const char *host_path(uint32_t gp, char *buf, size_t n) { return host_path_s((char *)G(gp), buf, n); }
+
+/* Both sceIo and FIOS call this only after mapping a read or a metadata
+ * query. Writes and directory handles always keep their original paths. */
+void jail_localize_read(char *hp, size_t cap) {
+	const char *pack = getenv("JAIL_LOCALIZATION"), *title = getenv("RECOMP_TITLE");
+	if (!pack || !*pack || !title || strcmp(title, "PCSG00615")) return;
+#ifdef _WIN32
+	if (pack[0] != '/' && pack[0] != '\\' && !(pack[1] == ':' && (pack[2] == '/' || pack[2] == '\\'))) return;
+#else
+	if (*pack != '/') return;
+#endif
+	const char *fs = getenv("RECOMP_FS");
+	if (!fs) fs = "fs";
+	size_t len = strlen(fs);
+	if (strncmp(hp, fs, len) || hp[len] != '/') return;
+	char path[256];
+	size_t n = 0;
+	for (const char *p = hp + len; *p; ++p) {
+		char c = *p == '\\' ? '/' : *p;
+		if (c == '/' && n && path[n-1] == '/') continue;
+		if (n + 1 >= sizeof path) return;
+		path[n++] = c;
+	}
+	path[n] = 0;
+	static const char prefix[] = "/app0/PSP2_GAME/USRDIR/";
+	if (strncasecmp(path, prefix, sizeof prefix - 1)) return;
+	const char *file = path + sizeof prefix - 1;
+	if (!strncasecmp(file, "env/env_", 8)) {
+		const char *stem = file + 8;
+		size_t k = strspn(stem, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
+		if (!k || strcasecmp(stem + k, ".dat")) return;
+	} else if (strcasecmp(file, "Font.gf") && strcasecmp(file, "first.dat") && strcasecmp(file, "resource.dat")) return;
+
+	char candidate[1024], base[PATH_MAX], resolved[PATH_MAX];
+	int size = snprintf(candidate, sizeof candidate, "%s/PSP2_GAME/USRDIR/%s", pack, file);
+	if (size < 0 || (size_t)size >= sizeof candidate || (size_t)size >= cap) return;
+	host_path_fold(candidate, strlen(pack));
+	struct stat st;
+	if (stat(candidate, &st) || !S_ISREG(st.st_mode) || !realpath(pack, base) || !realpath(candidate, resolved)) return;
+	len = strlen(base);
+	if (strncmp(resolved, base, len) || resolved[len] != '/') return;
+	memcpy(hp, candidate, (size_t)size + 1);
+}
 #define SCE_ENOENT 0x80010002u
 #define SCE_EBADF 0x80010009u
 #define SCE_EINVAL 0x80010016u
@@ -141,7 +184,10 @@ static void h_io_open(Cpu *c) {   /* (path, SCE_O_* flags, mode) -> fd */
 	if ((fl & 3) == 2) mode = O_WRONLY; else if ((fl & 3) == 3) mode = O_RDWR;
 	if (fl & 0x200) mode |= O_CREAT; if (fl & 0x400) mode |= O_TRUNC; if (fl & 0x100) mode |= O_APPEND; if (fl & 0x800) mode |= O_EXCL;
 	if ((mode & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) && readonly_refused("open for writing", gp, hp)) { RET(sce_err(EROFS)); return; }
-	if (mode == O_RDONLY) addcont_marker(gp, hp);
+	if (mode == O_RDONLY) {
+		addcont_marker(gp, hp);
+		jail_localize_read(hp, sizeof hp);
+	}
 	int fd = open(hp,mode,0644);
 	if (fd>=0) jail_audio_file(fd,gp);
 	int e = errno;
@@ -215,6 +261,7 @@ static void put_stat(uint32_t st, struct stat *s) {
 }
 static void h_io_getstat(Cpu *c) {
 	char hp[1024]; struct stat s; host_path(A0, hp, sizeof hp);
+	jail_localize_read(hp, sizeof hp);
 	if (stat(hp, &s) < 0) { int e = errno; fprintf(stderr, "    stat %s (not found)\n", (char *)G(A0)); RET(sce_err(e)); return; }
 	put_stat(A1, &s); RET(0);
 }
@@ -303,6 +350,7 @@ static void h_io_dread(Cpu *c) {
 	if (!e) { RET(0); return; }
 	struct stat s; char ep[2048]; const char *dp = dir_path[dslot(A0)];
 	snprintf(ep, sizeof ep, "%s/%s", dp ? dp : ".", e->d_name);
+	jail_localize_read(ep, sizeof ep);
 	if (stat(ep, &s) < 0) memset(&s, 0, sizeof s);
 	uint32_t priv = RD32(A1 + 0x158);   /* d_private is the caller's (an input on some devices): kept */
 	put_stat(A1, &s);
@@ -448,7 +496,11 @@ static void overlay_apply(char *path, size_t cap, int write, int lo, int hi) {
 		if (!rest[0] || (rest[0] == '/' && (o->src[sl - 1] == '/' || o->src[sl - 1] == ':'))) { if (rest[0] == '/') rest++; }
 		snprintf(cand, sizeof cand, "%s%s%s", o->src, join ? "/" : "", rest);
 		int use = o->type == 0 || (o->type == 3 && write);
-		if (!use) { char hp[1024]; struct stat st; use = stat(host_path_s(cand, hp, sizeof hp), &st) == 0; }
+		if (!use) {
+			char hp[1024]; struct stat st; host_path_s(cand, hp, sizeof hp);
+			if (!write) jail_localize_read(hp, sizeof hp);
+			use = stat(hp, &st) == 0;
+		}
 		if (use) snprintf(path, cap, "%s", cand);
 	}
 	pthread_mutex_unlock(&overlay_lock);
